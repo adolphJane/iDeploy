@@ -31,7 +31,7 @@ func (s *Store) ListEnvironment(ctx context.Context, deploymentID string) ([]Env
 }
 
 // ApplyEnvironmentChanges updates metadata and plain values in one transaction.
-// Secret values are saved to Keychain by the application layer before calling
+// Secret values are saved encrypted by the application layer before calling
 // this method. Returned references are no longer reachable and can be removed.
 func (s *Store) ApplyEnvironmentChanges(ctx context.Context, deploymentID string, changes []EnvironmentChange, remove []string) ([]EnvironmentVariable, []string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)

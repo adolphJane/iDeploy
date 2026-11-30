@@ -16,6 +16,15 @@ func (s *SystemService) deployAndCheckCompose(ctx context.Context, store *deploy
 	if !strings.HasPrefix(image, "compose:") || manifest == "" {
 		return errors.New("发布制品缺少 Compose 快照")
 	}
+	if release.PromotedFromID != "" || (target.ComposeRuntimePath != "" && release.Action == "deploy") {
+		current, err := store.Get(ctx, target.ID)
+		if err != nil {
+			return err
+		}
+		if current.EnvironmentRevision != release.EnvironmentRevision {
+			return errors.New("Compose 运行配置已变化，请重新确认发布")
+		}
+	}
 	previous, err := store.LatestSucceededRelease(ctx, target.ID)
 	if err != nil && !errors.Is(err, deployment.ErrNotFound) {
 		return err
@@ -59,7 +68,7 @@ func (s *SystemService) deployAndCheckCompose(ctx context.Context, store *deploy
 			return
 		}
 		reporter.Log("发布未完成，正在恢复 Compose 工作负载")
-		restoreCtx, cancel := context.WithTimeout(context.Background(), 17*time.Minute)
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 17*time.Minute)
 		defer cancel()
 		restoreCtx, releaseLease, err := s.leaseSharedPublication(restoreCtx, target.ServerID, jobID)
 		if err != nil {
@@ -100,7 +109,7 @@ func (s *SystemService) deployAndCheckCompose(ctx context.Context, store *deploy
 	if err := remote.UpComposeWithAgent(ctx, host, target.ServerID, jobID, target.ID, target.WorkloadName, release.Version); err != nil {
 		return err
 	}
-	return s.finishReleaseHealthCheck(ctx, store, release, target, host, reporter, image, revision, manifest, func() error {
+	result = s.finishReleaseHealthCheck(ctx, store, release, target, host, reporter, image, revision, manifest, func() error {
 		if err := s.applyReleasePathObservingIngress(ctx, release.ID, jobID, host, func(before server.ExistingNginx) {
 			ingressBefore = before
 		}); err != nil {
@@ -109,6 +118,12 @@ func (s *SystemService) deployAndCheckCompose(ctx context.Context, store *deploy
 		ingressApplied = ingressBefore.Container != ""
 		return nil
 	})
+	if result == nil && release.Action == "deploy" && target.ComposeRuntimePath != "" {
+		if err := store.MarkEnvironmentApplied(ctx, target.ID, release.EnvironmentRevision); err != nil {
+			reporter.Log("Compose 工作负载已发布，记录运行配置版本失败")
+		}
+	}
+	return result
 }
 
 func verifyComposeIngressUnchanged(ctx context.Context, remote *server.Remote, host server.Connection, serverID, jobID string, before server.ExistingNginx) error {

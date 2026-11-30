@@ -7,7 +7,7 @@ import (
 	"ideploy/internal/sharedworkspace"
 )
 
-// registryPasswordForRelease reads a local Keychain entry when available. In
+// registryPasswordForRelease reads a locally saved credential when available. In
 // shared mode, an unlocked vault can supply the same credential on another Mac.
 func (s *SystemService) registryPasswordForRelease(ctx context.Context, value registry.Connection, remoteBuild bool) (string, error) {
 	if !remoteBuild {
@@ -28,7 +28,7 @@ func (s *SystemService) registryPasswordForRelease(ctx context.Context, value re
 	if err != nil {
 		return "", err
 	}
-	key, err := loadSharedVaultKey(status.ServerID)
+	key, err := s.loadSharedVaultKey(status.ServerID)
 	if err != nil {
 		return "", errors.New("共享凭据密钥不可用")
 	}

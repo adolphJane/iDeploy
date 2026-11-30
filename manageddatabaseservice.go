@@ -18,10 +18,30 @@ type ManagedDatabaseInput struct {
 	AppPassword string `json:"appPassword"`
 }
 
+func normalizeManagedConnection(ctx context.Context, store *databasebrowser.Store, input *DatabaseConnectionInput) error {
+	if input.ManagedInstanceID == nil || *input.ManagedInstanceID == "" {
+		return nil
+	}
+	instance, err := store.GetInstance(ctx, *input.ManagedInstanceID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(input.DatabaseName) == "" {
+		input.DatabaseName = instance.DatabaseName
+	}
+	if input.Environment != instance.Environment || input.Driver != string(instance.Driver) ||
+		strings.TrimSpace(input.Host) != instance.ListenIP || input.Port != instance.Port ||
+		strings.TrimSpace(input.DatabaseName) != instance.DatabaseName {
+		return errors.New("数据库连接的环境、地址、引擎和库名必须与实例一致")
+	}
+	return nil
+}
+
 type managedDatabaseOperation struct {
-	InstanceID string `json:"instanceId"`
-	Action     string `json:"action"`
-	BackupID   string `json:"backupId,omitempty"`
+	InstanceID    string `json:"instanceId"`
+	Action        string `json:"action"`
+	BackupID      string `json:"backupId,omitempty"`
+	InstallDocker bool   `json:"installDocker,omitempty"`
 }
 
 func managedDatabaseCredential(id string) string {
@@ -58,7 +78,7 @@ func (s *SystemService) CreateManagedDatabase(input ManagedDatabaseInput) (datab
 	if err != nil {
 		return databasebrowser.Instance{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := s.credentialTimeout(8 * time.Second)
 	defer cancel()
 	instance, err := store.CreateInstance(ctx, input.InstanceConfig)
 	if err != nil {
@@ -69,7 +89,7 @@ func (s *SystemService) CreateManagedDatabase(input ManagedDatabaseInput) (datab
 		err = databasebrowser.SavePassword(ctx, managedDatabaseAppCredential(instance.ID), input.AppPassword)
 	}
 	if err != nil {
-		cleanup, stop := context.WithTimeout(context.Background(), 4*time.Second)
+		cleanup, stop := s.credentialTimeout(4 * time.Second)
 		defer stop()
 		return databasebrowser.Instance{}, errors.Join(err, store.DeleteInstanceConfiguration(cleanup, instance.ID),
 			databasebrowser.DeletePassword(cleanup, managedDatabaseCredential(instance.ID)))
@@ -82,7 +102,7 @@ func (s *SystemService) DeleteManagedDatabaseConfiguration(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := s.credentialTimeout(8 * time.Second)
 	defer cancel()
 	if err := store.DeleteInstanceConfiguration(ctx, id); err != nil {
 		return err
@@ -109,7 +129,7 @@ func (s *SystemService) RunManagedDatabaseOperation(id, action, backupID string)
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := s.credentialTimeout(4 * time.Second)
 	defer cancel()
 	target, err := store.GetInstance(ctx, id)
 	if err != nil {
@@ -122,13 +142,32 @@ func (s *SystemService) RunManagedDatabaseOperation(id, action, backupID string)
 	return s.enqueueServerJob(target.ServerID, "database.instance", operation)
 }
 
+func (s *SystemService) queueManagedDatabaseServiceOperation(ctx context.Context, input BaseServiceOperationInput) (JobView, error) {
+	if input.Action != "deploy" && input.Action != "check" && input.Action != "restart" {
+		return JobView{}, errors.New("数据库服务操作无效")
+	}
+	store, err := s.databaseStore()
+	if err != nil {
+		return JobView{}, err
+	}
+	instance, err := store.GetInstance(ctx, input.InstanceID)
+	if err != nil {
+		return JobView{}, err
+	}
+	operation := managedDatabaseOperation{InstanceID: input.InstanceID, Action: input.Action, InstallDocker: input.InstallDocker}
+	if _, err := validateManagedDatabaseOperation(ctx, store, instance, operation); err != nil {
+		return JobView{}, err
+	}
+	return s.enqueueServerJob(instance.ServerID, "database.instance", operation)
+}
+
 func validateManagedDatabaseOperation(ctx context.Context, store *databasebrowser.Store, target databasebrowser.Instance, operation managedDatabaseOperation) (databasebrowser.Backup, error) {
 	switch operation.Action {
 	case "deploy":
 		if target.Status == "draft" || target.Status == "failed" || target.Status == "ready" {
 			return databasebrowser.Backup{}, nil
 		}
-	case "backup":
+	case "backup", "check", "restart":
 		if target.Status == "ready" {
 			return databasebrowser.Backup{}, nil
 		}
@@ -188,6 +227,16 @@ func (s *SystemService) managedDatabaseHandler(ctx context.Context, task job.Job
 		return err
 	}
 	remote := server.NewRemote()
+	if operation.InstallDocker && operation.Action == "deploy" {
+		reporter.Progress(10, "正在检测并准备 Docker")
+		if err := remote.InstallDockerEnvironment(ctx, host); err != nil {
+			return err
+		}
+	}
+	if operation.Action == "check" || operation.Action == "restart" {
+		reporter.Progress(40, "正在验证数据库实例与应用账号")
+		return remote.CheckManagedDatabase(ctx, host, target, operation.Action == "restart")
+	}
 	if operation.Action == "backup" {
 		reporter.Progress(20, "正在生成数据库逻辑备份")
 		if err := remote.BackupManagedDatabase(ctx, host, target, task.ID); err != nil {
@@ -198,11 +247,11 @@ func (s *SystemService) managedDatabaseHandler(ctx context.Context, task job.Job
 
 	password, err := databasebrowser.LoadPassword(ctx, managedDatabaseCredential(target.ID))
 	if err != nil {
-		return errors.New("本机钥匙串中的实例管理员密码不可用")
+		return errors.New("已保存的实例管理员密码不可用")
 	}
 	appPassword, err := databasebrowser.LoadPassword(ctx, managedDatabaseAppCredential(target.ID))
 	if err != nil {
-		return errors.New("本机钥匙串中的实例应用密码不可用")
+		return errors.New("已保存的实例应用密码不可用")
 	}
 	runningStatus, failureStatus := "deploying", "failed"
 	if operation.Action == "restore" {
@@ -214,7 +263,7 @@ func (s *SystemService) managedDatabaseHandler(ctx context.Context, task job.Job
 	defer func() {
 		if handlerErr != nil {
 			if operation.Action == "restore" {
-				remote.StopManagedDatabaseAfterFailedRestore(host, target)
+				remote.StopManagedDatabaseAfterFailedRestore(ctx, host, target)
 			}
 			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
@@ -223,7 +272,17 @@ func (s *SystemService) managedDatabaseHandler(ctx context.Context, task job.Job
 	}()
 
 	reporter.Progress(20, "正在启动持久化数据库实例并验证认证")
-	if err := remote.DeployManagedDatabase(ctx, host, target, password, appPassword); err != nil {
+	image, err := server.ManagedDatabaseImage(target)
+	if err != nil {
+		return err
+	}
+	if _, err := remote.InspectManagedDatabase(ctx, host, target.ID); err != nil {
+		image, err = s.prepareServiceRuntimeImage(ctx, remote, host, image, reporter)
+		if err != nil {
+			return err
+		}
+	}
+	if err := remote.DeployManagedDatabase(ctx, host, target, password, appPassword, image); err != nil {
 		return err
 	}
 	if operation.Action == "restore" {

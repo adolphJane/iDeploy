@@ -3,13 +3,14 @@ import Combine
 import Foundation
 
 enum AppSection: String, CaseIterable, Identifiable {
-    case overview, deployments, servers, domains, projects, registries, databases, settings
+    case overview, deployments, servers, baseServices, domains, projects, registries, databases, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .overview: "总览"
         case .deployments: "部署"
         case .servers: "服务器"
+        case .baseServices: "基础服务"
         case .domains: "域名"
         case .projects: "项目"
         case .registries: "镜像仓库"
@@ -22,6 +23,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .overview: "square.grid.2x2"
         case .deployments: "shippingbox"
         case .servers: "server.rack"
+        case .baseServices: "square.stack.3d.up"
         case .domains: "globe"
         case .projects: "folder"
         case .registries: "archivebox"
@@ -37,11 +39,16 @@ final class AppModel: ObservableObject {
     @Published var overview = J(nil)
     @Published var deployments: [J] = []
     @Published var servers: [J] = []
+    @Published var baseServices: [J] = []
+    @Published var selectedBaseServiceID = ""
     @Published var domains: [J] = []
     @Published var dnsConnections: [J] = []
     @Published var projects: [J] = []
     @Published var registries: [J] = []
     @Published var databases: [J] = []
+    private var deploymentLoadRevision = 0
+    private var baseServiceLoadRevision = 0
+    private var databaseSaveRevision = 0
     @Published var error: String?
     @Published var busy = false
     @Published var ready = false
@@ -100,6 +107,53 @@ final class AppModel: ObservableObject {
         return loaded
     }
 
+    func loadBaseServices() async {
+        baseServiceLoadRevision += 1
+        let revision = baseServiceLoadRevision
+        do {
+            let loaded = try await NativeBridge.call("ListBaseServices").array
+            guard revision == baseServiceLoadRevision, !Task.isCancelled else { return }
+            baseServices = loaded
+        } catch {
+            if revision == baseServiceLoadRevision && !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func openBaseService(_ id: String) {
+        selectedBaseServiceID = id
+        section = .baseServices
+    }
+
+    func applySavedBaseService(_ service: J) {
+        baseServiceLoadRevision += 1
+        if service["sharedSyncPending"].bool { sharedUpToDate = false }
+        if let index = baseServices.firstIndex(where: { $0.id == service.id }) {
+            baseServices[index] = service
+        } else {
+            baseServices.append(service)
+        }
+    }
+
+    func applySavedDatabaseConnection(_ connection: J) {
+        databaseSaveRevision += 1
+        let updated = databases.filter { $0.id != connection.id } + [connection]
+        databases = updated.sorted {
+            let order = $0["name"].string.caseInsensitiveCompare($1["name"].string)
+            if order == .orderedSame { return $0["createdAt"].string < $1["createdAt"].string }
+            return order == .orderedAscending
+        }
+    }
+
+    func refreshDeployments() async throws {
+        deploymentLoadRevision += 1
+        let revision = deploymentLoadRevision
+        let loaded = try await NativeBridge.call("ListDeployments").array
+        guard deploymentLoadRevision == revision, !Task.isCancelled else { return }
+        deployments = loaded
+    }
+
     private func refreshSharedWorkspace() async -> Bool {
         sharedSyncInProgress = true
         defer { sharedSyncInProgress = false }
@@ -137,13 +191,18 @@ final class AppModel: ObservableObject {
     private func loadLocalData() async -> Bool {
         for attempt in 0..<16 {
             do {
-                deployments = try await NativeBridge.call("ListDeployments").array
+                try await refreshDeployments()
                 servers = try await NativeBridge.call("ListServers").array
+                if section == .baseServices { await loadBaseServices() }
                 domains = try await NativeBridge.call("ListDomains").array
                 dnsConnections = try await NativeBridge.call("ListDNSConnections").array
                 projects = try await NativeBridge.call("ListProjects").array
                 registries = try await NativeBridge.call("ListRegistries").array
-                databases = try await NativeBridge.call("ListDatabaseConnections").array
+                let saveRevision = databaseSaveRevision
+                let connections = try await NativeBridge.call("ListDatabaseConnections").array
+                if saveRevision == databaseSaveRevision {
+                    databases = connections
+                }
                 overview = try await NativeBridge.call("GetOverview")
                 return true
             } catch {

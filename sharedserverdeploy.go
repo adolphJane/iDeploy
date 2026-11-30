@@ -34,7 +34,7 @@ func (s *SystemService) GetSharedServerStatus(serverID string) (server.SharedSer
 	if err != nil {
 		return server.SharedServerState{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := s.credentialTimeout(20 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, serverID)
 	if err != nil {
@@ -65,7 +65,7 @@ func (s *SystemService) PlanSharedServerDeployment(serverID, databaseID, databas
 	if err != nil {
 		return plan, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := s.credentialTimeout(35 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, serverID)
 	if err != nil {

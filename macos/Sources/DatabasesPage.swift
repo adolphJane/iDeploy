@@ -127,15 +127,28 @@ struct DatabasesPage: View {
                 .padding(14)
                 .background(DeployStyle.overviewHeader)
                 Rectangle().fill(DeployStyle.line).frame(height: 1)
-                Picker("数据库环境", selection: $environmentFilter) {
-                    Text("全部").tag("")
-                    ForEach(DeploymentEnvironmentLabel.values, id: \.self) { value in
-                        Text(DeploymentEnvironmentLabel.name(value)).tag(value)
+                HStack(spacing: AppSpacing.xs) {
+                    Text("数据库环境")
+                        .font(AppTypography.label)
+                        .foregroundStyle(DeployStyle.muted)
+                        .accessibilityHidden(true)
+                    Spacer()
+                    Picker("数据库环境", selection: $environmentFilter) {
+                        Text("全部").tag("")
+                        ForEach(DeploymentEnvironmentLabel.values, id: \.self) { value in
+                            Text(DeploymentEnvironmentLabel.name(value)).tag(value)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .accessibilityLabel("数据库环境")
                 }
-                .pickerStyle(.menu)
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
+                .padding(.horizontal, AppSpacing.rowInset)
+                .padding(.vertical, AppSpacing.xs)
+                .background(DeployStyle.panel, in: RoundedRectangle(cornerRadius: AppRadius.small))
+                .padding(.horizontal, 10)
+                .padding(.top, AppSpacing.xs)
                 .onChange(of: environmentFilter) { _ in
                     if selected == nil { selectedID = nil }
                 }
@@ -157,7 +170,7 @@ struct DatabasesPage: View {
                                             .font(.system(size: 12, weight: .semibold))
                                             .foregroundStyle(DeployStyle.ink)
                                             .lineLimit(1)
-                                        Text("\(connection.deploymentEnvironmentLabel) · \(connection["host"].string):\(connection["port"].string)")
+                                        Text("\(connection.deploymentEnvironmentLabel) · \(databaseSourceLabel(connection["source"].string)) · \(connection["host"].string):\(connection["port"].string)")
                                             .font(.system(size: 10, design: .monospaced))
                                             .foregroundStyle(DeployStyle.muted)
                                             .lineLimit(1)
@@ -212,6 +225,11 @@ struct DatabasesPage: View {
                         SectionHeading("连接信息", "远程数据库与只读访问账号")
                         HStack(spacing: 24) {
                             databaseDetail("环境", connection.deploymentEnvironmentLabel)
+                            databaseDetail("来源", databaseSourceLabel(connection["source"].string))
+                            if !connection["managedInstanceId"].string.isEmpty {
+                                Button("打开自部署实例") { model.openBaseService(connection["managedInstanceId"].string) }
+                                    .buttonStyle(.link)
+                            }
                             databaseDetail("主机地址", "\(connection["host"].string):\(connection["port"].string)")
                             databaseDetail("登录用户", connection["username"].string)
                             databaseDetail("TLS", connection["sslMode"].string == "disable" ? "未启用" : "已启用")
@@ -290,9 +308,13 @@ struct DatabasesPage: View {
             .environmentObject(model)
         }
         .sheet(item: $formRequest) { request in
-            DatabaseFormView(connection: request.connection, instance: request.instance)
-                .environmentObject(model)
-                .id(request.id)
+            DatabaseFormView(connection: request.connection, instance: request.instance) { saved in
+                model.applySavedDatabaseConnection(saved)
+                if formRequest?.id == request.id {
+                    formRequest = nil
+                }
+            }
+            .id(request.id)
         }
         .sheet(item: $createDatabaseConnection) { connection in
             CreateRemoteDatabaseSheet(connection: connection) { name in
@@ -622,7 +644,7 @@ struct DatabasesPage: View {
         .background(DeployStyle.overviewPanel)
     }
 
-    private func loadSchemas(_ id: String, selecting preferredName: String? = nil) {
+    private func loadSchemas(_ id: String, selecting preferredName: String? = nil, reloadSelectedTables: Bool = false) {
         Task {
             loadingSchemas = true
             browserMessage = ""
@@ -631,9 +653,16 @@ struct DatabasesPage: View {
                 guard selectedID == id else { return }
                 loadingSchemas = false
                 schemas = loaded
-                schema = preferredName.flatMap { name in loaded.first { $0["name"].string == name }?["name"].string }
+                let nextSchema = preferredName.flatMap { name in loaded.first { $0["name"].string == name }?["name"].string }
                     ?? loaded.first?["name"].string ?? ""
-                if schema.isEmpty { tables = [] }
+                if nextSchema.isEmpty {
+                    schema = ""
+                    tables = []
+                } else if schema == nextSchema {
+                    if reloadSelectedTables { loadTables(id) }
+                } else {
+                    schema = nextSchema
+                }
             } catch {
                 guard selectedID == id else { return }
                 loadingSchemas = false
@@ -674,7 +703,7 @@ struct DatabasesPage: View {
                 guard selectedID == id else { return }
                 connectionMessage = "数据库连接成功。"
                 await model.refresh()
-                loadSchemas(id)
+                loadSchemas(id, selecting: schema, reloadSelectedTables: true)
             } catch {
                 guard selectedID == id else { return }
                 connectionMessage = "连接失败：\(error.localizedDescription)"
@@ -705,10 +734,18 @@ private extension J {
     var selfName: String { self["name"].string }
 }
 
+private func databaseSourceLabel(_ source: String) -> String {
+    switch source {
+    case "self_deployed": "自部署"
+    case "cloud": "云数据库"
+    default: "待标注"
+    }
+}
+
 struct DatabaseFormView: View {
-    @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let connection: J?
+    let onSaved: (J) -> Void
     @State private var name: String
     @State private var driver: String
     @State private var host: String
@@ -718,21 +755,30 @@ struct DatabaseFormView: View {
     @State private var password = ""
     @State private var sslMode: String
     @State private var deploymentEnvironment: String
+    @State private var source: String
+    private let managedInstanceID: String
     @State private var testMessage = ""
     @State private var testSucceeded = false
     @State private var isTesting = false
     @State private var isSaving = false
 
-    init(connection: J?, instance: J? = nil) {
+    init(connection: J?, instance: J? = nil, registeredService: J? = nil, onSaved: @escaping (J) -> Void) {
         self.connection = connection
-        _name = State(initialValue: (connection ?? instance)?["name"].string ?? "")
-        _driver = State(initialValue: (connection ?? instance)?["driver"].string ?? "postgres")
-        _host = State(initialValue: connection?["host"].string ?? instance?["listenIp"].string ?? "")
-        _port = State(initialValue: (connection ?? instance)?["port"].string ?? "5432")
+        self.onSaved = onSaved
+        managedInstanceID = instance?.id ?? connection?["managedInstanceId"].string ?? ""
+        let currentSource = connection?["source"].string ?? ""
+        let origin = connection ?? instance ?? registeredService
+        let endpoint = registeredService?["nodes"][0]
+        _source = State(initialValue: instance != nil || registeredService != nil ? "self_deployed" :
+                        currentSource.isEmpty ? "unspecified" : currentSource)
+        _name = State(initialValue: origin?["name"].string ?? "")
+        _driver = State(initialValue: (connection ?? instance)?["driver"].string ?? registeredService?["kind"].string ?? "postgres")
+        _host = State(initialValue: connection?["host"].string ?? instance?["listenIp"].string ?? endpoint?["host"].string ?? "")
+        _port = State(initialValue: (connection ?? instance)?["port"].string ?? endpoint?["port"].string ?? "5432")
         _databaseName = State(initialValue: (connection ?? instance)?["databaseName"].string ?? "")
         _username = State(initialValue: connection?["username"].string ?? instance?["appUsername"].string ?? "")
         _sslMode = State(initialValue: connection?["sslMode"].string ?? (instance == nil ? "require" : "disable"))
-        _deploymentEnvironment = State(initialValue: (connection ?? instance)?.deploymentEnvironment ?? "default")
+        _deploymentEnvironment = State(initialValue: origin?.deploymentEnvironment ?? "default")
     }
 
     private var input: [String: Any] {
@@ -743,15 +789,22 @@ struct DatabaseFormView: View {
          "databaseName": databaseName.trimmingCharacters(in: .whitespacesAndNewlines),
          "username": username.trimmingCharacters(in: .whitespacesAndNewlines),
          "password": password,
-         "sslMode": sslMode, "environment": deploymentEnvironment]
+         "sslMode": sslMode, "environment": deploymentEnvironment, "source": source,
+         "managedInstanceId": source == "self_deployed" ? managedInstanceID : ""]
     }
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        (driver == "mysql" || !databaseName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) &&
         !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         (Int(port).map { (1...65535).contains($0) } ?? false)
+    }
+
+    private var databaseNamePrompt: String {
+        if source == "self_deployed" && !managedInstanceID.isEmpty {
+            return "留空使用实例的数据库名"
+        }
+        return driver == "postgres" ? "留空使用 postgres 默认库" : "要访问的数据库"
     }
 
     var body: some View {
@@ -810,11 +863,12 @@ struct DatabaseFormView: View {
                             .frame(width: 120)
                         }
                         VStack(alignment: .leading, spacing: 7) {
-                            Text(driver == "mysql" ? "数据库名（可选）" : "数据库名")
+                            Text("数据库名（可选）")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(DeployStyle.ink)
-                            TextField("要访问的数据库", text: $databaseName)
+                            TextField(databaseNamePrompt, text: $databaseName)
                                 .textFieldStyle(.roundedBorder)
+                                .accessibilityLabel("数据库名（可选）")
                         }
                     }
                     .padding(16)
@@ -822,7 +876,7 @@ struct DatabaseFormView: View {
                     .deployCard(fill: DeployStyle.overviewPanel)
 
                     VStack(alignment: .leading, spacing: 15) {
-                        SectionHeading("只读账号", "凭据保存在本机钥匙串中")
+                        SectionHeading("只读账号", "凭据加密保存")
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("用户名").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
@@ -831,8 +885,8 @@ struct DatabaseFormView: View {
                             }
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("密码").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                                SecureField("输入数据库密码", text: $password)
-                                    .textFieldStyle(.roundedBorder)
+                                AppCredentialField("输入数据库密码", text: $password,
+                                                   saved: SavedCredential("database", entry: connection))
                             }
                         }
                         HStack(spacing: 12) {
@@ -852,8 +906,13 @@ struct DatabaseFormView: View {
                             .labelsHidden()
                             .frame(width: 150)
                         }
+                        Picker("数据库来源", selection: $source) {
+                            Text("待标注").tag("unspecified")
+                            Text("自部署").tag("self_deployed")
+                            Text("云数据库").tag("cloud")
+                        }
                         if connection != nil {
-                            Label("密码留空时保留钥匙串中已保存的凭据。", systemImage: "key.horizontal")
+                            Label("密码留空时保留已保存的凭据。", systemImage: "key.horizontal")
                                 .font(.system(size: 11))
                                 .foregroundStyle(DeployStyle.muted)
                         }
@@ -866,6 +925,7 @@ struct DatabaseFormView: View {
                 .padding(.vertical, 16)
             }
             .background(DeployStyle.canvas)
+            .disabled(isSaving)
 
             Rectangle().fill(DeployStyle.line).frame(height: 1)
             if !testMessage.isEmpty {
@@ -882,9 +942,7 @@ struct DatabaseFormView: View {
                 Button {
                     guard canSave else {
                         testSucceeded = false
-                        testMessage = driver == "mysql"
-                            ? "请填写名称、地址、端口和用户名后再测试。"
-                            : "请填写名称、地址、端口、数据库名和用户名后再测试。"
+                        testMessage = "请填写名称、地址、端口和用户名后再测试。"
                         return
                     }
                     Task {
@@ -910,20 +968,29 @@ struct DatabaseFormView: View {
                 Button("取消") { dismiss() }
                     .buttonStyle(DeploySecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
-                Button("保存") {
+                    .disabled(isSaving)
+                Button {
+                    let values = input
+                    isSaving = true
+                    testMessage = ""
                     Task {
-                        isSaving = true
                         defer { isSaving = false }
                         do {
-                            _ = try await NativeBridge.call(connection == nil ? "CreateDatabaseConnection" : "UpdateDatabaseConnection",
-                                                            connection == nil ? [input] : [connection!.id, input])
-                            await model.refresh()
-                            dismiss()
+                            let saved: J
+                            if let connection {
+                                saved = try await NativeBridge.call("UpdateDatabaseConnection", [connection.id, values])
+                            } else {
+                                saved = try await NativeBridge.call("CreateDatabaseConnection", [values])
+                            }
+                            onSaved(saved)
                         } catch {
                             testSucceeded = false
                             testMessage = "保存失败：\(error.localizedDescription)"
                         }
                     }
+                } label: {
+                    if isSaving { ProgressView().controlSize(.small) }
+                    Text(isSaving ? "正在测试并保存…" : "保存")
                 }
                 .buttonStyle(DeployPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
@@ -936,6 +1003,7 @@ struct DatabaseFormView: View {
         }
         .frame(width: 680, height: 640)
         .environment(\.colorScheme, .light)
+        .interactiveDismissDisabled(isSaving)
         .onChange(of: driver) { newDriver in
             if newDriver == "mysql" && port == "5432" { port = "3306" }
             if newDriver == "postgres" && port == "3306" { port = "5432" }

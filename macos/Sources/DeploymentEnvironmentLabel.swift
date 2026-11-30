@@ -5,8 +5,8 @@ enum DeploymentEnvironmentLabel {
 
     static func name(_ value: String) -> String {
         switch value {
-        case "test": return "测试环境"
-        case "production": return "线上环境"
+        case "test": return "开发环境"
+        case "production": return "正式环境"
         default: return "默认环境"
         }
     }

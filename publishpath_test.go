@@ -21,7 +21,10 @@ func TestReleaseBasePathUsesSourceSnapshotForRollback(t *testing.T) {
 		`INSERT INTO servers(id,name,host,ssh_user,created_at,updated_at) VALUES('server','test','192.0.2.1','root','now','now')`,
 		`INSERT INTO projects(id,name,created_at,updated_at) VALUES('project','test','now','now')`,
 		`INSERT INTO deployment_targets(id,project_id,server_id,created_at,updated_at) VALUES('target','project','server','now','now')`,
-		`INSERT INTO deployment_releases(id,deployment_id,action,version,status,created_at) VALUES('source','target','deploy','v1','succeeded','now'),('rollback','target','rollback','v1','queued','now')`,
+		`INSERT INTO deployment_releases(id,deployment_id,action,version,status,created_at,rollback_to_id) VALUES
+			('source','target','deploy','v1','succeeded','now',NULL),
+			('rollback','target','rollback','v1','succeeded','now','source'),
+			('second-rollback','target','rollback','v1','queued','now','rollback')`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			t.Fatal(err)
@@ -37,6 +40,10 @@ func TestReleaseBasePathUsesSourceSnapshotForRollback(t *testing.T) {
 	rollback := deployment.Release{ID: "rollback", DeploymentID: "target", Action: "rollback", RollbackToID: "source"}
 	if got, err := service.releaseBasePath(ctx, rollback); err != nil || got != "/demo/" {
 		t.Fatalf("rollback path = %q, %v", got, err)
+	}
+	rollback.ID, rollback.RollbackToID = "second-rollback", "rollback"
+	if got, err := service.releaseBasePath(ctx, rollback); err != nil || got != "/demo/" {
+		t.Fatalf("second rollback lost the original path: %q, %v", got, err)
 	}
 	if err := store.MarkPublishedPathApplied(ctx, path, "127.0.0.1", 8101, "/cert", "/key", "hash", "nginx:main"); err != nil {
 		t.Fatal(err)

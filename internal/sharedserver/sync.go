@@ -358,18 +358,18 @@ func (s *Server) redeemPairing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getVault(w http.ResponseWriter, r *http.Request) {
-	var value string
-	err := s.db.QueryRowContext(r.Context(), `SELECT configuration FROM shared_vault WHERE id=1`).Scan(&value)
+	config, err := s.vaultConfig(r.Context())
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "vault not initialized", http.StatusNotFound)
 		return
 	}
 	if err != nil {
-		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, value)
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(config)
 }
 
 func (s *Server) createVault(w http.ResponseWriter, r *http.Request) {
@@ -380,11 +380,18 @@ func (s *Server) createVault(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid vault configuration", http.StatusBadRequest)
 		return
 	}
-	if _, keyErr := sharedworkspace.VaultKey(config); keyErr != nil {
+	key, keyErr := sharedworkspace.VaultKey(config)
+	clear(key)
+	if keyErr != nil {
 		http.Error(w, "invalid vault configuration", http.StatusBadRequest)
 		return
 	}
-	_, err = s.db.ExecContext(r.Context(), s.query(`INSERT INTO shared_vault(id,configuration) VALUES(1,$1)`), string(data))
+	sealed, err := s.sealVaultConfig(config)
+	if err != nil {
+		http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	_, err = s.db.ExecContext(r.Context(), s.query(`INSERT INTO shared_vault(id,configuration) VALUES(1,$1)`), sealed)
 	if err != nil {
 		http.Error(w, "vault already initialized", http.StatusConflict)
 		return
@@ -413,7 +420,12 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(items)
 }
 
@@ -432,9 +444,15 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid encrypted secret", http.StatusBadRequest)
 		return
 	}
-	var shape struct{ Nonce, Ciphertext string }
-	if json.Unmarshal(input.Envelope, &shape) != nil || shape.Nonce == "" || shape.Ciphertext == "" {
-		http.Error(w, "encrypted envelope required", http.StatusBadRequest)
+	key, err := s.releaseVaultKey(r.Context())
+	if err != nil {
+		http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	envelope, err := validatedSecretEnvelope(key, id, input.Envelope)
+	clear(key)
+	if err != nil {
+		http.Error(w, "invalid encrypted secret", http.StatusBadRequest)
 		return
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -454,10 +472,10 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if revision == 0 {
-		_, err = tx.ExecContext(r.Context(), s.query(`INSERT INTO shared_secrets(id,revision,envelope,updated_at) VALUES($1,1,$2,$3)`), id, string(input.Envelope), time.Now().UTC().Format(time.RFC3339Nano))
+		_, err = tx.ExecContext(r.Context(), s.query(`INSERT INTO shared_secrets(id,revision,envelope,updated_at) VALUES($1,1,$2,$3)`), id, string(envelope), time.Now().UTC().Format(time.RFC3339Nano))
 	} else {
 		statement := `UPDATE shared_secrets SET revision=revision+1,envelope=$2,updated_at=$3 WHERE id=$1`
-		args := []any{id, string(input.Envelope), time.Now().UTC().Format(time.RFC3339Nano)}
+		args := []any{id, string(envelope), time.Now().UTC().Format(time.RFC3339Nano)}
 		if s.driver == "mysql" {
 			statement = `UPDATE shared_secrets SET revision=revision+1,envelope=?,updated_at=? WHERE id=? AND revision=?`
 			args = []any{string(input.Envelope), args[2], id, revision}

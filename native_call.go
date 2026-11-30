@@ -27,6 +27,8 @@ func init() {
 	nativeMethods["InspectInternalIngress"] = true
 	nativeMethods["RepairInternalIngress"] = true
 	nativeMethods["GetPreflightProgress"] = true
+	nativeMethods["GetDeploymentPromotion"] = true
+	nativeMethods["PromoteDeployment"] = true
 	nativeMethods["ReadProjectFile"] = true
 	nativeMethods["GetProjectGitSummary"] = true
 	nativeMethods["SaveProjectFile"] = true
@@ -36,7 +38,8 @@ func init() {
 	nativeMethods["UpdateServerAgent"] = true
 	nativeMethods["UninstallServerAgent"] = true
 	nativeMethods["CreateRemoteDatabase"] = true
-	for _, name := range splitNativeNames("ListManagedDatabases CreateManagedDatabase DeleteManagedDatabaseConfiguration ListManagedDatabaseBackups RunManagedDatabaseOperation") {
+	nativeMethods[revealCredentialMethod] = true
+	for _, name := range splitNativeNames("ListBaseServices ListBaseServiceTemplates GetBaseService InspectBaseServiceRuntime CreateBaseService RegisterDockerBaseService UpdateBaseService AddBaseServiceAccount DeleteBaseServiceConfiguration RunBaseServiceOperation ListBaseServiceJobs InspectServerDocker InstallServerDocker ListDeploymentServiceBindings SetDeploymentServiceBinding DeleteDeploymentServiceBinding ListManagedDatabases CreateManagedDatabase DeleteManagedDatabaseConfiguration ListManagedDatabaseBackups RunManagedDatabaseOperation") {
 		nativeMethods[name] = true
 	}
 	for _, name := range splitNativeNames("GetSharedWorkspaceStatus GetSharedSyncHealth PreviewSharedWorkspaceMigration StartSharedWorkspaceMigration SyncSharedWorkspace PushSharedWorkspace RetryPendingSharedChanges ReconcileSharedWorkspace NewSharedPairingCode JoinSharedWorkspace ListSharedConflicts ResolveSharedConflict ListSharedDevices RevokeSharedDevice") {
@@ -53,6 +56,9 @@ var sharedResourceMutations = map[string]bool{
 	"CreateServer": true, "UpdateServer": true, "UpdateServerCredentials": true, "DeleteServer": true,
 	"CreateRegistry": true, "UpdateRegistry": true, "DeleteRegistry": true,
 	"CreateDatabaseConnection": true, "UpdateDatabaseConnection": true, "DeleteDatabaseConnection": true,
+	"CreateManagedDatabase": true, "DeleteManagedDatabaseConfiguration": true,
+	"CreateBaseService": true, "UpdateBaseService": true, "AddBaseServiceAccount": true, "DeleteBaseServiceConfiguration": true,
+	"SetDeploymentServiceBinding": true, "DeleteDeploymentServiceBinding": true,
 	"CreateDeployment": true, "CloneDeployment": true, "ConfigureDeployment": true, "PatchDeployment": true,
 	"BindDeployment": true, "DeleteDeployment": true, "DeleteDeploymentConfiguration": true,
 	"UpdateDeploymentEnvironment": true,
@@ -78,7 +84,7 @@ var sharedOperationMutations = map[string]bool{
 	"OperateDeployment": true, "OperateRemoteContainer": true,
 	"InstallServerAgent": true, "UpdateServerAgent": true, "UninstallServerAgent": true,
 	"IssueServerCertificate": true, "RenewServerCertificates": true,
-	"CreateRemoteDatabase": true, "RunManagedDatabaseOperation": true,
+	"CreateRemoteDatabase": true,
 }
 
 func executeNativeCall(service *SystemService, name string, args []json.RawMessage) (value any, err error) {

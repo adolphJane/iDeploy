@@ -21,6 +21,7 @@ import (
 )
 
 type cliRequest struct {
+	Promotion               *DeploymentPromotionInput         `json:"promotion,omitempty"`
 	DeploymentRuntimePolicy *DeploymentRuntimePolicyInput     `json:"deploymentRuntimePolicy,omitempty"`
 	ExpectedPolicyRevision  *int64                            `json:"policyRevision,omitempty"`
 	Command                 string                            `json:"command"`
@@ -200,6 +201,9 @@ func callCLIControl(ctx context.Context, path string, request cliRequest) (cliRe
 }
 
 func executeCLIRequest(ctx context.Context, service *SystemService, request cliRequest) cliResponse {
+	if service != nil {
+		ctx = service.credentialContext(ctx)
+	}
 	var value any
 	var err error
 	sharedMutation := map[string]string{
@@ -250,6 +254,16 @@ func executeCLIRequest(ctx context.Context, service *SystemService, request cliR
 		value = map[string]string{"id": request.ID, "status": "deleted"}
 	case "server.list":
 		value, err = service.ListServers()
+	case "service.templates":
+		value = service.ListBaseServiceTemplates()
+	case "service.list":
+		value, err = service.ListBaseServices()
+	case "service.get":
+		value, err = service.GetBaseService(request.ID)
+	case "service.inspect":
+		value, err = service.InspectBaseServiceRuntime(request.ID)
+	case "deployment.service_bindings":
+		value, err = service.ListDeploymentServiceBindings(request.ID)
 	case "server.container.list":
 		value, err = service.ListRemoteContainers(request.ID)
 	case "server.container.logs":
@@ -332,6 +346,11 @@ func executeCLIRequest(ctx context.Context, service *SystemService, request cliR
 		}
 	case "deployment.environment.secret.prompt":
 		value, err = service.PromptDeploymentSecret(DeploymentSecretPromptInput{DeploymentID: request.ID, Name: request.DeploymentSecretName})
+	case "deployment.promote":
+		if request.Promotion == nil || !controlRequestIDPattern.MatchString(request.RequestID) {
+			return errorCLIResponse("invalid_request", "正式发布缺少确认配置或请求编号")
+		}
+		value, err = service.submitDeploymentPromotion(ctx, *request.Promotion, request.RequestID)
 	case "deployment.publish":
 		value, err = service.PublishDeployment(DeploymentReleaseInput{DeploymentID: request.ID, RegistryID: request.RegistryID, Version: request.Version, FQDN: request.FQDN, PathPrefix: request.PathPrefix, ServiceName: request.ServiceName, ContainerPort: request.ContainerPort, ExpectedPolicyRevision: request.ExpectedPolicyRevision, controlRequestID: request.RequestID})
 		value, err = waitForCLIJobIfNeeded(ctx, service, value, err, request.Wait)

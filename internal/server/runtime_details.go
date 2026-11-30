@@ -127,6 +127,18 @@ func (r *Remote) InspectLocalImageID(ctx context.Context, connection Connection,
 	return strings.TrimSpace(output), nil
 }
 
+func (r *Remote) InspectLocalImagePlatform(ctx context.Context, connection Connection, pinnedRef string) (string, error) {
+	_, digest, ok := strings.Cut(pinnedRef, "@")
+	if !ok || !fullImageID.MatchString(digest) || validateImageReference(pinnedRef) != nil {
+		return "", errors.New("镜像引用必须包含有效 Digest")
+	}
+	output, err := r.runTimeout(ctx, connection, "docker image inspect --format '{{.Os}}/{{.Architecture}}' -- "+shellQuote(pinnedRef), 12*time.Second)
+	if err != nil {
+		return "", errors.New("无法确认固定镜像的平台")
+	}
+	return strings.TrimSpace(output), nil
+}
+
 func ValidRuntimeDirectory(directory string) bool {
 	return len(directory) > 1 && len(directory) <= 1024 && path.IsAbs(directory) &&
 		path.Clean(directory) == directory && !strings.ContainsAny(directory, "\x00\r\n")

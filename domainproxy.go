@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"ideploy/internal/server"
 	"time"
 )
@@ -11,7 +10,7 @@ func (s *SystemService) ScanServerNginxRoutes(serverID string) (server.NginxScan
 	if err != nil {
 		return server.NginxScan{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := s.credentialTimeout(60 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, serverID)
 	if err != nil {

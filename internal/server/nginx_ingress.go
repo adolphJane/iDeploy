@@ -649,13 +649,13 @@ func (r *Remote) ApplyExistingNginx(ctx context.Context, connection Connection, 
 		" || { echo 'Nginx 配置已变化' >&2; exit 1; }; cp -p " + path + " " + backup + "; cat " + candidate + " > " + path
 	rollback := "set -e; cat " + backup + " > " + path + "; docker exec " + shellQuote(item.Container) + " nginx -t >/dev/null 2>&1; docker exec " + shellQuote(item.Container) + " nginx -s reload >/dev/null 2>&1"
 	restore := func() error {
-		restoreCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		_, restoreErr := r.runTimeout(restoreCtx, connection, rollback, 25*time.Second)
 		return restoreErr
 	}
 	if _, err = r.runTimeout(ctx, connection, commit, 20*time.Second); err != nil {
-		restoreCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		_, _ = r.runTimeout(restoreCtx, connection, "if test -f "+backup+"; then "+rollback+"; fi", 25*time.Second)
 		cancel()
 		return "", err

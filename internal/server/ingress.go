@@ -262,7 +262,7 @@ func (r *Remote) ApplyManagedIngress(ctx context.Context, connection Connection,
 		_, err = r.runTimeout(ctx, connection, `docker exec ideploy-ingress caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`, 45*time.Second)
 	}
 	if err != nil {
-		_, _ = r.runTimeout(context.Background(), connection, `if [ -f "$HOME/.ideploy/ingress/config/Caddyfile.prev" ]; then cp "$HOME/.ideploy/ingress/config/Caddyfile.prev" "$HOME/.ideploy/ingress/config/Caddyfile"; docker exec ideploy-ingress caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || true; fi`, 30*time.Second)
+		_, _ = r.runTimeout(context.WithoutCancel(ctx), connection, `if [ -f "$HOME/.ideploy/ingress/config/Caddyfile.prev" ]; then cp "$HOME/.ideploy/ingress/config/Caddyfile.prev" "$HOME/.ideploy/ingress/config/Caddyfile"; docker exec ideploy-ingress caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || true; fi`, 30*time.Second)
 		return "", fmt.Errorf("应用入口配置失败: %w", err)
 	}
 	verified, err := r.InspectManagedIngress(ctx, connection)

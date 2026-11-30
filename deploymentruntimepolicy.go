@@ -43,7 +43,7 @@ func (s *SystemService) UpdateDeploymentRuntimePolicy(input DeploymentRuntimePol
 	if err != nil {
 		return deployment.RuntimePolicy{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+	ctx, cancel := s.credentialTimeout(80 * time.Second)
 	defer cancel()
 	target, err := store.Get(ctx, strings.TrimSpace(input.DeploymentID))
 	if err != nil {

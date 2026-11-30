@@ -13,11 +13,17 @@ services:
       IDEPLOY_DB_TLS_MODE: ${IDEPLOY_DB_TLS_MODE:-verify}
       IDEPLOY_DB_PASSWORD: ${IDEPLOY_DB_PASSWORD:?MySQL password required}
       IDEPLOY_SERVER_TOKEN_FILE: /run/secrets/server_token
+      IDEPLOY_SERVER_VAULT_KEY_FILE: /var/lib/ideploy/vault/key
       IDEPLOY_SERVER_LISTEN: 0.0.0.0:8765
     secrets:
       - server_token
     ports:
       - "127.0.0.1:8765:8765"
+    volumes:
+      - workspace_vault:/var/lib/ideploy/vault
+
+volumes:
+  workspace_vault:
 
 secrets:
   server_token:

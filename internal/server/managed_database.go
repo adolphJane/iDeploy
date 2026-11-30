@@ -36,7 +36,7 @@ func managedDatabaseEngine(instance databasebrowser.Instance) (databaseEngine, e
 		const address = " -h 127.0.0.1 -U postgres -d "
 		appAuth := `export PGPASSWORD="$(cat /run/ideploy-db-app-password)"; psql -w -h 127.0.0.1 -U ` + instance.AppUsername + " -d " + instance.DatabaseName
 		return databaseEngine{
-			image: "docker.io/library/postgres:" + instance.EngineVersion, dataDir: "/var/lib/postgresql/data",
+			image: "docker.io/library/postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9", dataDir: "/var/lib/postgresql/data",
 			port: 5432, variablePrefix: "POSTGRES_",
 			connect: appAuth + " -Atc 'SELECT 1'",
 			dump:    auth + "pg_dump -w" + address + instance.DatabaseName + " --no-owner --no-privileges",
@@ -46,7 +46,7 @@ func managedDatabaseEngine(instance databasebrowser.Instance) (databaseEngine, e
 		const auth = `export MYSQL_PWD="$(cat /run/ideploy-db-password)"; `
 		const address = " -uroot "
 		return databaseEngine{
-			image: "docker.io/library/mysql:" + instance.EngineVersion, dataDir: "/var/lib/mysql", port: 3306,
+			image: "docker.io/library/mysql:8.4@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00", dataDir: "/var/lib/mysql", port: 3306,
 			variablePrefix: "MYSQL_ROOT_",
 			connect:        `export MYSQL_PWD="$(cat /run/ideploy-db-app-password)"; mysql --protocol=TCP -h 127.0.0.1 -u` + instance.AppUsername + " " + instance.DatabaseName + " -Nse 'SELECT 1'",
 			dump:           auth + "mysqldump" + address + " --single-transaction --routines --events --no-tablespaces --set-gtid-purged=OFF " + instance.DatabaseName,
@@ -57,7 +57,11 @@ func managedDatabaseEngine(instance databasebrowser.Instance) (databaseEngine, e
 	}
 }
 
-func managedContainer(instance databasebrowser.Instance) string { return "ideploy-db-" + instance.ID }
+func ManagedDatabaseContainerName(id string) string { return "ideploy-db-" + id }
+
+func managedContainer(instance databasebrowser.Instance) string {
+	return ManagedDatabaseContainerName(instance.ID)
+}
 
 func managedDatabaseDir(id string) string { return ".ideploy/databases/" + id }
 
@@ -65,7 +69,12 @@ func managedDatabaseOwner(name, id string) string {
 	return `[ "$(docker inspect --format '{{ index .Config.Labels "com.ideploy.database-instance" }}' ` + shellQuote(name) + ")" + `" = ` + shellQuote(id) + " ]"
 }
 
-func (r *Remote) DeployManagedDatabase(ctx context.Context, host Connection, instance databasebrowser.Instance, password, appPassword string) error {
+func ManagedDatabaseImage(instance databasebrowser.Instance) (string, error) {
+	engine, err := managedDatabaseEngine(instance)
+	return engine.image, err
+}
+
+func (r *Remote) DeployManagedDatabase(ctx context.Context, host Connection, instance databasebrowser.Instance, password, appPassword, image string) error {
 	engine, err := managedDatabaseEngine(instance)
 	if err != nil {
 		return err
@@ -75,6 +84,14 @@ func (r *Remote) DeployManagedDatabase(ctx context.Context, host Connection, ins
 		return err
 	}
 	instance.InstanceConfig = config
+	if image == "" {
+		image = engine.image
+	}
+	_, expected, _ := strings.Cut(engine.image, "@")
+	_, actual, ok := strings.Cut(image, "@")
+	if !ok || actual != expected || validateImageReference(image) != nil {
+		return errors.New("数据库镜像须使用模板锁定的 Digest")
+	}
 	name := managedContainer(instance)
 	dir := managedDatabaseDir(instance.ID)
 	volume := name + "-data"
@@ -144,8 +161,8 @@ else
 	else
 		docker volume create --label ` + shellQuote("com.ideploy.database-instance="+instance.ID) + " " + shellQuote(volume) + ` >/dev/null
 	fi
-	docker pull ` + shellQuote(engine.image) + ` >/dev/null
-	image_id="$(docker image inspect --format '{{.Id}}' ` + shellQuote(engine.image) + `)"
+	if ! docker image inspect ` + shellQuote(image) + ` >/dev/null 2>&1; then docker pull ` + shellQuote(image) + ` >/dev/null; fi
+	image_id="$(docker image inspect --format '{{.Id}}' ` + shellQuote(image) + `)"
 	` + strings.Join(args, " ") + ` >/dev/null
 fi
 i=0
@@ -203,11 +220,41 @@ docker exec %s sh -ec %s >/dev/null 2>&1`,
 	return nil
 }
 
-func (r *Remote) StopManagedDatabaseAfterFailedRestore(host Connection, instance databasebrowser.Instance) {
+func (r *Remote) StopManagedDatabaseAfterFailedRestore(ctx context.Context, host Connection, instance databasebrowser.Instance) {
 	if !managedDatabaseID.MatchString(instance.ID) {
 		return
 	}
 	name := managedContainer(instance)
 	command := managedDatabaseOwner(name, instance.ID) + " && docker update --restart=no " + shellQuote(name) + " >/dev/null && docker stop " + shellQuote(name) + " >/dev/null"
-	_, _ = r.runTimeout(context.Background(), host, command, 25*time.Second)
+	_, _ = r.runTimeout(context.WithoutCancel(ctx), host, command, 25*time.Second)
+}
+
+func (r *Remote) CheckManagedDatabase(ctx context.Context, host Connection, instance databasebrowser.Instance, restart bool) error {
+	engine, err := managedDatabaseEngine(instance)
+	if err != nil {
+		return err
+	}
+	name := managedContainer(instance)
+	script := "set -eu\n" + managedDatabaseOwner(name, instance.ID) + "\n"
+	if restart {
+		script += "docker restart " + shellQuote(name) + " >/dev/null\n"
+	}
+	script += `i=0
+until docker exec ` + shellQuote(name) + " sh -ec " + shellQuote(engine.connect) + ` >/dev/null 2>&1; do
+  i=$((i+1))
+  test "$i" -lt 30 || exit 1
+  sleep 2
+done`
+	if _, err := r.runTimeout(ctx, host, script, 90*time.Second); err != nil {
+		return errors.New("数据库容器运行或应用账号检查失败")
+	}
+	return nil
+}
+
+func (r *Remote) InspectManagedDatabase(ctx context.Context, host Connection, id string) (ContainerRuntimeDetails, error) {
+	if !managedDatabaseID.MatchString(id) {
+		return ContainerRuntimeDetails{}, errors.New("数据库实例 ID 无效")
+	}
+	name := ManagedDatabaseContainerName(id)
+	return r.inspectOwnedServiceContainer(ctx, host, name, managedDatabaseOwner(name, id))
 }

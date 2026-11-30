@@ -86,6 +86,27 @@ func (s *Store) GetReleasePathIntent(ctx context.Context, releaseID string) (Pub
 	return v, err
 }
 
+// ReleaseArtifactPathPrefix finds the first path snapshot in a release's own
+// deployment lineage. A rollback can reference an earlier rollback record.
+func (s *Store) ReleaseArtifactPathPrefix(ctx context.Context, releaseID string) (string, error) {
+	var prefix string
+	err := s.db.QueryRowContext(ctx, `
+		WITH RECURSIVE lineage(id, deployment_id, source_id) AS (
+			SELECT id, deployment_id, rollback_to_id FROM deployment_releases WHERE id=?
+			UNION
+			SELECT parent.id, parent.deployment_id, parent.rollback_to_id
+			FROM lineage child JOIN deployment_releases parent
+				ON parent.id=child.source_id AND parent.deployment_id=child.deployment_id
+			WHERE NOT EXISTS (SELECT 1 FROM release_path_intents WHERE release_id=child.id)
+		)
+		SELECT path_prefix FROM lineage JOIN release_path_intents ON release_id=lineage.id
+	`, releaseID).Scan(&prefix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return prefix, err
+}
+
 func (s *Store) MarkPublishedPathApplied(ctx context.Context, v PublishPath, endpointIP string, endpointPort int, certificate, key, hash, imageRef string) error {
 	if endpointIP == "" || endpointPort < 1 || hash == "" {
 		return errors.New("发布路径入口状态无效")
@@ -126,4 +147,15 @@ func (s *Store) MarkPublishedPathApplied(ctx context.Context, v PublishPath, end
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Store) GetDeploymentPublishPath(ctx context.Context, deploymentID string) (PublishPath, error) {
+	var value PublishPath
+	err := s.db.QueryRowContext(ctx, `SELECT deployment_id,fqdn,path_prefix,service_name,container_port
+		FROM deployment_publish_paths WHERE deployment_id=?`, deploymentID).Scan(
+		&value.DeploymentID, &value.FQDN, &value.PathPrefix, &value.ServiceName, &value.ContainerPort)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PublishPath{}, ErrNotFound
+	}
+	return value, err
 }

@@ -263,7 +263,7 @@ struct DNSConnectionFormView: View {
             }
         } content: {
             VStack(alignment: .leading, spacing: 17) {
-                SectionHeading("连接凭据", "密钥保存在本机 Keychain")
+                SectionHeading("连接凭据", "密钥加密保存")
                 HStack(spacing: 10) {
                     Picker("DNS 服务商", selection: $provider) {
                         Text("阿里云 DNS").tag("aliyun")
@@ -282,15 +282,15 @@ struct DNSConnectionFormView: View {
                 if provider == "aliyun" {
                     TextField("AccessKey ID", text: $accessKeyID).textFieldStyle(.roundedBorder)
                         .accessibilityLabel("AccessKey ID")
-                    SecureField(connection == nil ? "AccessKey Secret" : "AccessKey Secret（留空保留原值）", text: $secret)
-                        .textFieldStyle(.roundedBorder)
+                    AppCredentialField(connection == nil ? "AccessKey Secret" : "AccessKey Secret（留空保留原值）",
+                                       text: $secret, saved: connection.map { SavedCredential("dns", $0.id) })
                     if changedAccessKeyID && !hasNewSecret {
                         Text("更换 AccessKey ID 时需要填写对应的 AccessKey Secret。")
                             .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
                     }
                 } else {
-                    SecureField(connection == nil ? "API Token" : "API Token（留空保留原值）", text: $secret)
-                        .textFieldStyle(.roundedBorder)
+                    AppCredentialField(connection == nil ? "API Token" : "API Token（留空保留原值）",
+                                       text: $secret, saved: connection.map { SavedCredential("dns", $0.id) })
                 }
                 Text(provider == "aliyun"
                      ? "使用具备目标域名解析权限的 RAM 用户 AccessKey。"
@@ -443,7 +443,7 @@ struct DNSConnectionsView: View {
                 }
             }
             HStack {
-                Text("被主域名使用的连接无法删除；凭据存放在本机 Keychain。")
+                Text("被主域名使用的连接无法删除。凭据加密保存。")
                     .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
                 Spacer()
                 Button("关闭") { dismiss() }.buttonStyle(DeploySecondaryButtonStyle())

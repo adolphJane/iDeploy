@@ -57,7 +57,7 @@ esac
 			}
 			ctx := context.Background()
 			host := Connection{Host: "fixture.invalid", SSHUser: "fixture", Port: 22}
-			if err := remote.DeployManagedDatabase(ctx, host, instance, adminSecret, appSecret); err != nil {
+			if err := remote.DeployManagedDatabase(ctx, host, instance, adminSecret, appSecret, ""); err != nil {
 				t.Fatal(err)
 			}
 			dir := filepath.Join(root, managedDatabaseDir(instance.ID))

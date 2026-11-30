@@ -15,7 +15,7 @@ func (s *SystemService) GetProjectGitSummary(id string) (project.GitSummary, err
 	if err != nil {
 		return project.GitSummary{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	ctx, cancel := s.credentialTimeout(40 * time.Second)
 	defer cancel()
 	value, err := store.Get(ctx, id)
 	if err != nil {

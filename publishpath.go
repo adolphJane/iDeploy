@@ -20,17 +20,22 @@ func (s *SystemService) releaseBasePath(ctx context.Context, release deployment.
 	if err != nil {
 		return "", err
 	}
-	intent, err := store.GetReleasePathIntent(ctx, release.ID)
-	if errors.Is(err, domain.ErrNotFound) && release.RollbackToID != "" {
-		intent, err = store.GetReleasePathIntent(ctx, release.RollbackToID)
-	}
+	prefix, err := store.ReleaseArtifactPathPrefix(ctx, release.ID)
 	if errors.Is(err, domain.ErrNotFound) {
 		return "", nil // releases created before path publication have no path snapshot
 	}
 	if err != nil {
 		return "", fmt.Errorf("读取发布路径: %w", err)
 	}
-	return domain.NormalizeSharedPath(intent.PathPrefix)
+	return domain.NormalizeSharedPath(prefix)
+}
+
+func (s *SystemService) releasePathIntent(ctx context.Context, id string) (domain.PublishPath, error) {
+	store, err := s.domainStore()
+	if err != nil {
+		return domain.PublishPath{}, err
+	}
+	return store.GetReleasePathIntent(ctx, id)
 }
 
 func (s *SystemService) validateRollbackBasePath(ctx context.Context, source deployment.Release) error {

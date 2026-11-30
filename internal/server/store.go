@@ -13,12 +13,13 @@ var ErrNotFound = errors.New("server connection not found")
 type Store struct{ db *sql.DB }
 
 type ClearAllResult struct {
-	DatabaseInstanceIDs []string
-	Servers             int64
-	Deployments         int64
-	Snapshots           int64
-	Jobs                int64
-	CredentialRefs      []string
+	DatabaseInstanceIDs   []string
+	ServiceCredentialRefs []string
+	Servers               int64
+	Deployments           int64
+	Snapshots             int64
+	Jobs                  int64
+	CredentialRefs        []string
 }
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
@@ -106,14 +107,14 @@ func (s *Store) List(ctx context.Context) ([]Connection, error) {
 }
 
 func (s *Store) Delete(ctx context.Context, id string) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM servers WHERE id = ? AND NOT EXISTS (SELECT 1 FROM deployment_targets WHERE server_id=servers.id) AND NOT EXISTS (SELECT 1 FROM managed_database_instances WHERE server_id=servers.id) AND NOT EXISTS (SELECT 1 FROM jobs WHERE lock_key='server:' || servers.id AND status IN ('queued','running','canceling'))", id)
+	result, err := s.db.ExecContext(ctx, "DELETE FROM servers WHERE id = ? AND NOT EXISTS (SELECT 1 FROM deployment_targets WHERE server_id=servers.id) AND NOT EXISTS (SELECT 1 FROM managed_database_instances WHERE server_id=servers.id) AND NOT EXISTS (SELECT 1 FROM service_nodes WHERE server_id=servers.id) AND NOT EXISTS (SELECT 1 FROM jobs WHERE lock_key='server:' || servers.id AND status IN ('queued','running','canceling'))", id)
 	if err != nil {
 		return fmt.Errorf("delete server: %w", err)
 	}
 	if affected, err := result.RowsAffected(); err != nil {
 		return err
 	} else if affected == 0 {
-		return errors.New("服务器不存在、仍有部署或数据库实例关联，或任务未完成，请先移除关联并等待任务结束")
+		return errors.New("服务器不存在、仍有部署或基础服务关联，或任务未完成，请先移除关联并等待任务结束")
 	}
 	return nil
 }
@@ -196,6 +197,35 @@ func (s *Store) ClearAll(ctx context.Context) (ClearAllResult, error) {
 
 	if _, err := tx.ExecContext(ctx, "DELETE FROM jobs WHERE lock_key LIKE 'server:%'"); err != nil {
 		return ClearAllResult{}, fmt.Errorf("clear server jobs: %w", err)
+	}
+	serviceRefs, err := tx.QueryContext(ctx, `SELECT credential_ref FROM service_instances WHERE management='managed'
+		UNION ALL SELECT a.credential_ref FROM service_accounts a JOIN service_instances s ON a.instance_id=s.id WHERE s.management='managed'`)
+	if err != nil {
+		return ClearAllResult{}, err
+	}
+	for serviceRefs.Next() {
+		var ref string
+		if err := serviceRefs.Scan(&ref); err != nil {
+			serviceRefs.Close()
+			return ClearAllResult{}, err
+		}
+		if ref != "" {
+			result.ServiceCredentialRefs = append(result.ServiceCredentialRefs, ref)
+		}
+	}
+	err = serviceRefs.Err()
+	serviceRefs.Close()
+	if err != nil {
+		return ClearAllResult{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM service_bindings"); err != nil {
+		return ClearAllResult{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM service_instances WHERE management='managed'"); err != nil {
+		return ClearAllResult{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE service_nodes SET server_id=NULL"); err != nil {
+		return ClearAllResult{}, err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM managed_database_instances"); err != nil {
 		return ClearAllResult{}, fmt.Errorf("clear managed database configurations: %w", err)

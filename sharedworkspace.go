@@ -56,7 +56,7 @@ func (s *SystemService) GetSharedSyncHealth() (SharedSyncHealth, error) {
 		result.Detail = "本机有待处理的共享变更"
 		return result, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := s.credentialTimeout(25 * time.Second)
 	defer cancel()
 	client, err := s.sharedClient(ctx, status.ServerID)
 	if err != nil {
@@ -170,7 +170,7 @@ type SharedPairingCode struct {
 }
 
 func (s *SystemService) ListSharedDevices() ([]sharedworkspace.Device, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "shared" {
@@ -184,7 +184,7 @@ func (s *SystemService) ListSharedDevices() ([]sharedworkspace.Device, error) {
 }
 
 func (s *SystemService) RevokeSharedDevice(id string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "shared" {
@@ -201,7 +201,7 @@ func (s *SystemService) RevokeSharedDevice(id string) error {
 }
 
 func (s *SystemService) NewSharedPairingCode() (SharedPairingCode, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "shared" {
@@ -220,7 +220,7 @@ func (s *SystemService) JoinSharedWorkspace(bootstrapServerID, pairingCode, devi
 }
 
 func (s *SystemService) joinSharedWorkspace(bootstrapServerID, accessCode, deviceName string) (SharedMigrationResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := s.credentialTimeout(3 * time.Minute)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "local" {
@@ -354,8 +354,8 @@ func rememberSharedVaultKey(ctx context.Context, serverID string, key []byte) er
 	return server.SavePassword(ctx, server.SharedVaultKeyCredentialRef(serverID), base64.StdEncoding.EncodeToString(key))
 }
 
-func loadSharedVaultKey(serverID string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *SystemService) loadSharedVaultKey(serverID string) ([]byte, error) {
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	value, err := server.LoadPassword(ctx, server.SharedVaultKeyCredentialRef(serverID))
 	if err != nil {
@@ -363,7 +363,7 @@ func loadSharedVaultKey(serverID string) ([]byte, error) {
 	}
 	key, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(key) != 32 {
-		return nil, errors.New("本机 Keychain 中的共享凭据密钥无效")
+		return nil, errors.New("本机保存的共享凭据密钥无效")
 	}
 	return key, nil
 }
@@ -382,9 +382,9 @@ func (s *SystemService) GetSharedWorkspaceStatus() (SharedWorkspaceStatus, error
 		return SharedWorkspaceStatus{Mode: "local"}, nil
 	}
 	if err == nil && value.Mode == "shared" && !unlocked {
-		key, loadErr := loadSharedVaultKey(value.ServerID)
+		key, loadErr := s.loadSharedVaultKey(value.ServerID)
 		if loadErr != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := s.credentialTimeout(15 * time.Second)
 			if client, clientErr := s.sharedClient(ctx, value.ServerID); clientErr == nil {
 				if config, configErr := client.GetVault(ctx); configErr == nil {
 					key, loadErr = sharedworkspace.VaultKey(config)
@@ -411,7 +411,7 @@ func (s *SystemService) GetSharedWorkspaceStatus() (SharedWorkspaceStatus, error
 }
 
 func (s *SystemService) PreviewSharedWorkspaceMigration(serverID string) (sharedworkspace.Preview, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := s.credentialTimeout(35 * time.Second)
 	defer cancel()
 	client, err := s.sharedClient(ctx, serverID)
 	if err != nil {
@@ -430,7 +430,7 @@ func (s *SystemService) PreviewSharedWorkspaceMigration(serverID string) (shared
 func (s *SystemService) StartSharedWorkspaceMigration(serverID string) (SharedMigrationResult, error) {
 	s.sharedWriteMu.Lock()
 	defer s.sharedWriteMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := s.credentialTimeout(5 * time.Minute)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil {
@@ -541,7 +541,8 @@ func (s *SystemService) StartSharedWorkspaceMigration(serverID string) (SharedMi
 
 func loadPortableSecret(ctx context.Context, ref string) (string, error) {
 	switch {
-	case strings.HasPrefix(ref, "keychain:ssh-") || strings.HasPrefix(ref, "keychain:agent-") || strings.HasPrefix(ref, "keychain:shared-server-"):
+	case strings.HasPrefix(ref, "keychain:ssh-") || strings.HasPrefix(ref, "keychain:agent-") ||
+		strings.HasPrefix(ref, "keychain:shared-server-") || strings.HasPrefix(ref, "keychain:shared-vault-key:"):
 		return server.LoadPassword(ctx, ref)
 	case strings.HasPrefix(ref, "keychain:registry-"):
 		return registry.LoadPassword(ctx, ref)
@@ -563,7 +564,7 @@ func loadPortableSecret(ctx context.Context, ref string) (string, error) {
 }
 
 func (s *SystemService) SyncSharedWorkspace() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := s.credentialTimeout(90 * time.Second)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "shared" {
@@ -637,6 +638,22 @@ func (s *SystemService) savePortableSecret(ctx context.Context, secretID, value 
 		column := ""
 		table := ""
 		switch kind + ":" + field {
+		case "r.managed_databases:admin", "r.managed_databases:app":
+			ref := managedDatabaseCredential(id)
+			if field == "app" {
+				ref = managedDatabaseAppCredential(id)
+			}
+			if value == "" {
+				return databasebrowser.DeletePassword(ctx, ref)
+			}
+			return databasebrowser.SavePassword(ctx, ref, value)
+		case "r.service_release_configurations:runtime":
+			envelope, err := deployment.SealManifestEnvelope(ctx, value)
+			if err != nil {
+				return err
+			}
+			_, err = s.db.ExecContext(ctx, "UPDATE release_service_configurations SET environment_envelope=? WHERE release_id=?", envelope, id)
+			return err
 		case "r.build_configs:build_args_json":
 			table, column = "build_configs", "build_args_json"
 		case "r.releases:manifest":
@@ -732,6 +749,21 @@ func (s *SystemService) savePortableSecret(ctx context.Context, secretID, value 
 			return err
 		}
 		_, err := s.db.ExecContext(ctx, `UPDATE dns_connections SET credential_ref=? WHERE id=?`, ref, id)
+		return err
+	case "r.service_instances", "r.service_accounts":
+		ref, table := baseServiceAdminRef(id), "service_instances"
+		if kind == "r.service_accounts" {
+			ref, table = baseServiceAccountRef(id), "service_accounts"
+		}
+		if value == "" {
+			if err := deployment.DeleteEnvironmentSecret(ctx, ref); err != nil {
+				return err
+			}
+			ref = ""
+		} else if err := deployment.SaveEnvironmentSecret(ctx, ref, value); err != nil {
+			return err
+		}
+		_, err := s.db.ExecContext(ctx, "UPDATE "+table+" SET credential_ref=? WHERE id=?", ref, id)
 		return err
 	case "r.env":
 		ref := deployment.EnvironmentSecretCredentialRef(id)

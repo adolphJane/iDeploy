@@ -84,14 +84,14 @@ func (s *SystemService) UpdateDeploymentEnvironment(input DeploymentEnvironmentU
 		}
 		removeNames[name] = struct{}{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := s.credentialTimeout(12 * time.Second)
 	defer cancel()
 	target, err := store.Get(ctx, input.DeploymentID)
 	if err != nil {
 		return DeploymentEnvironmentView{}, err
 	}
-	composeBuildOnly := target.WorkloadKind == "compose" && target.BuildMode == deployment.BuildRemote
-	if target.WorkloadKind != "container" && !composeBuildOnly {
+	composeBuildOnly := target.WorkloadKind == "compose" && target.ComposeRuntimePath == "" && target.BuildMode == deployment.BuildRemote
+	if target.WorkloadKind != "container" && target.ComposeRuntimePath == "" && !composeBuildOnly {
 		return DeploymentEnvironmentView{}, errors.New("当前部署类型不支持环境变量配置")
 	}
 	existing, err := store.ListEnvironment(ctx, target.ID)
@@ -177,7 +177,7 @@ func (s *SystemService) UpdateDeploymentEnvironment(input DeploymentEnvironmentU
 }
 
 // PromptDeploymentSecret opens a local macOS secure text prompt. The secret is
-// returned only to this process, saved immediately to Keychain, and never sent
+// returned only to this process, saved encrypted, and never sent
 // through MCP or included in the returned view.
 func (s *SystemService) PromptDeploymentSecret(input DeploymentSecretPromptInput) (DeploymentEnvironmentView, error) {
 	if runtime.GOOS != "darwin" {
@@ -193,7 +193,7 @@ func (s *SystemService) PromptDeploymentSecret(input DeploymentSecretPromptInput
 	}
 	const script = `on run argv
 set variableName to item 1 of argv
-set answer to display dialog ("为部署变量 “" & variableName & "” 输入秘密值。该值只会保存到 macOS 钥匙串。") default answer "" with hidden answer buttons {"取消", "保存"} default button "保存" cancel button "取消" with title "iDeploy 安全输入"
+set answer to display dialog ("为部署变量 “" & variableName & "” 输入秘密值。该值会加密保存。") default answer "" with hidden answer buttons {"取消", "保存"} default button "保存" cancel button "取消" with title "iDeploy 安全输入"
 return text returned of answer
 end run`
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -217,7 +217,7 @@ end run`
 	if err != nil {
 		return DeploymentEnvironmentView{}, err
 	}
-	buildSecret := target.WorkloadKind == "compose"
+	buildSecret := target.WorkloadKind == "compose" && target.ComposeRuntimePath == ""
 	if variables, listErr := store.ListEnvironment(ctx, target.ID); listErr == nil {
 		for _, variable := range variables {
 			if variable.Name == name {

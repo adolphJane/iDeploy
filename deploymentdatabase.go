@@ -42,7 +42,7 @@ func (s *SystemService) checkDeploymentDatabase(ctx context.Context, target depl
 }
 
 func (s *SystemService) addDeploymentDatabaseVariables(ctx context.Context, target deployment.Target, values map[string]string) error {
-	if target.DatabaseConnectionID == "" || target.WorkloadKind != "container" {
+	if target.DatabaseConnectionID == "" || target.WorkloadKind != "container" && target.ComposeRuntimePath == "" {
 		return nil
 	}
 	database, err := s.deploymentDatabase(ctx, target)

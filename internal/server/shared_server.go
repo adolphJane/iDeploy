@@ -340,7 +340,8 @@ func (r *Remote) DeploySharedServer(ctx context.Context, connection Connection, 
 	if !filepath.IsAbs(base) {
 		return errors.New("服务器用户目录无效")
 	}
-	if _, err = r.runTimeout(ctx, connection, "install -d -m 700 "+shellQuote(base), 12*time.Second); err != nil {
+	vaultRoot := filepath.Join(base, "vault")
+	if _, err = r.runTimeout(ctx, connection, "install -d -m 700 "+shellQuote(base)+" "+shellQuote(vaultRoot), 12*time.Second); err != nil {
 		return err
 	}
 	secretSuffix := strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -393,7 +394,7 @@ func (r *Remote) DeploySharedServer(ctx context.Context, connection Connection, 
 		}
 	}
 	restore := func() {
-		restoreCtx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 40*time.Second)
 		defer cancel()
 		_, _ = r.runTimeout(restoreCtx, connection, "docker rm -f "+shellQuote(buildWorkerContainer)+" >/dev/null 2>&1 || true", 15*time.Second)
 		_, _ = r.runTimeout(restoreCtx, connection, "docker rm -f "+shellQuote(sharedServerContainer)+" >/dev/null 2>&1 || true", 15*time.Second)
@@ -408,7 +409,10 @@ func (r *Remote) DeploySharedServer(ctx context.Context, connection Connection, 
 	if database.SkipTLSVerify {
 		tlsMode = "skip-verify"
 	}
-	args := []string{"docker run -d --name " + sharedServerContainer, "--label com.ideploy.role=shared-server", "--restart unless-stopped", "--user " + ids[0] + ":" + ids[1], "-p 127.0.0.1:8765:8765", "-e IDEPLOY_DATABASE_DRIVER=mysql", "-e IDEPLOY_DB_HOST=" + shellQuote(database.Host), "-e IDEPLOY_DB_PORT=" + strconv.Itoa(database.Port), "-e IDEPLOY_DB_NAME=" + shellQuote(database.Name), "-e IDEPLOY_DB_USER=" + shellQuote(database.User), "-e IDEPLOY_DB_TLS_MODE=" + tlsMode, "-e IDEPLOY_DB_PASSWORD_FILE=/run/secrets/mysql_password", "-e IDEPLOY_SERVER_TOKEN_FILE=/run/secrets/server_token", "-e IDEPLOY_WORKER_TOKEN_FILE=/run/secrets/worker_token", "-e IDEPLOY_SERVER_LISTEN=0.0.0.0:8765", "-v " + shellQuote(passwordPath+":/run/secrets/mysql_password:ro"), "-v " + shellQuote(tokenPath+":/run/secrets/server_token:ro"), "-v " + shellQuote(workerTokenPath+":/run/secrets/worker_token:ro"), shellQuote(tag)}
+	args := []string{"docker run -d --name " + sharedServerContainer, "--label com.ideploy.role=shared-server", "--restart unless-stopped", "--user " + ids[0] + ":" + ids[1], "-p 127.0.0.1:8765:8765", "-e IDEPLOY_DATABASE_DRIVER=mysql", "-e IDEPLOY_DB_HOST=" + shellQuote(database.Host), "-e IDEPLOY_DB_PORT=" + strconv.Itoa(database.Port), "-e IDEPLOY_DB_NAME=" + shellQuote(database.Name), "-e IDEPLOY_DB_USER=" + shellQuote(database.User), "-e IDEPLOY_DB_TLS_MODE=" + tlsMode, "-e IDEPLOY_DB_PASSWORD_FILE=/run/secrets/mysql_password", "-e IDEPLOY_SERVER_TOKEN_FILE=/run/secrets/server_token", "-e IDEPLOY_WORKER_TOKEN_FILE=/run/secrets/worker_token", "-e IDEPLOY_SERVER_LISTEN=0.0.0.0:8765",
+		"-e IDEPLOY_SERVER_VAULT_KEY_FILE=/var/lib/ideploy/vault/key", "-e IDEPLOY_SERVER_DEFER_VAULT_MIGRATION=1",
+		"-v " + shellQuote(passwordPath+":/run/secrets/mysql_password:ro"), "-v " + shellQuote(tokenPath+":/run/secrets/server_token:ro"), "-v " + shellQuote(workerTokenPath+":/run/secrets/worker_token:ro"),
+		"-v " + shellQuote(vaultRoot+":/var/lib/ideploy/vault"), shellQuote(tag)}
 	if _, err = r.runTimeout(ctx, connection, strings.Join(args, " "), 45*time.Second); err != nil {
 		restore()
 		return fmt.Errorf("启动共享服务容器: %w", err)
@@ -430,6 +434,11 @@ func (r *Remote) DeploySharedServer(ctx context.Context, connection Connection, 
 	for attempt := 0; attempt < 12; attempt++ {
 		current, checkErr := r.InspectSharedServer(ctx, connection)
 		if checkErr == nil && current.Healthy && current.WorkerRunning {
+			// A previous server binary can read the legacy vault until this
+			// point. Keep the new service running if the migration result is uncertain.
+			if _, err := r.runTimeout(ctx, connection, "docker exec "+shellQuote(sharedServerContainer)+" /usr/local/bin/ideploy-server protect-vault", 40*time.Second); err != nil {
+				return errors.New("新共享服务已启动，凭据加密迁移未确认，请重试升级")
+			}
 			if state.Installed {
 				_, _ = r.runTimeout(ctx, connection, "docker rm "+shellQuote(backupName), 15*time.Second)
 			}

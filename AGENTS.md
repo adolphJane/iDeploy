@@ -7,13 +7,13 @@
 - 界面通过 `macos/Sources/NativeBridge.swift` 调用 Go Runtime；服务入口和方法分别在 `native_call.go`、`systemservice.go`。修改跨层接口时同步检查参数、返回值和调用处。
 - SQLite 数据结构在 `migrations/`，存取逻辑主要在 `internal/`。修改持久化结构时提供迁移，并考虑已有用户数据；不要只调整新建数据库的行为。
 - 发布和回滚依赖持久化 Job Runner、部署配置及历史版本。修改流程时检查失败恢复、幂等性和回滚语义，避免只更新界面状态。
-- Registry、SSH、数据库及 AI 凭据等敏感值使用 macOS Keychain。不要将密码、Token、私钥、签名材料或真实密钥写入源码、测试样例、文档或日志；不要将秘密值存入 SQLite。
+- Registry、SSH、数据库及 AI 凭据由本机加密存储保存。SQLite 只存密文，加密密钥保存在 macOS Keychain。共享服务使用独立的密钥文件保护数据库中的共享凭据密钥。不要将密码、Token、私钥、签名材料或真实密钥写入源码、测试样例、文档、日志或明文数据库字段。
 - 应用数据默认位于 `~/Library/Application Support/iDeploy/`，日志位于 `~/Library/Logs/iDeploy/`。测试和调试时避免清除用户的现有数据。
 
 ## 界面
 
 - 修改当前桌面界面时优先编辑 `macos/Sources/`，复用 `DesignSystem.swift` 中的 `DeployStyle`、卡片和按钮样式，以及已有页面模式。保持原生控件的键盘、焦点和辅助功能行为。
-- 表单的必填项、默认值及错误提示应与 Go 服务端校验一致；编辑已有连接或配置时，应正确处理可保留的 Keychain 凭据和可选字段。
+- 表单的必填项、默认值及错误提示应与 Go 服务端校验一致；编辑已有连接或配置时，应正确处理可保留的已保存凭据和可选字段。
 
 ## macOS UI Development Rules
 

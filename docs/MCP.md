@@ -1,6 +1,6 @@
 # iDeploy MCP Server
 
-iDeploy 内置本地 MCP Server，供 Codex 和其他支持 stdio MCP 的本机 AI 客户端查询部署配置、执行发布操作并跟踪任务。MCP Server 与桌面应用和 CLI 复用同一个数据库、macOS Keychain、`SystemService` 与持久化 Job Runner。
+iDeploy 内置本地 MCP Server，供 Codex 和其他支持 stdio MCP 的本机 AI 客户端查询部署配置、执行发布操作并跟踪任务。MCP Server 与桌面应用和 CLI 复用同一个数据库、加密凭据存储、`SystemService` 与持久化 Job Runner。
 
 桌面应用启动后会自动打开本机控制通道，并在顶部菜单栏驻留。可在「设置 → 终端集成」启用「登录后启动」，使登录 macOS 后发布 Runtime 自动就绪。MCP 协议仍由客户端通过 stdio 启动连接；客户端首次配置一次即可，桌面端无需再手动开启 MCP 开关。
 
@@ -35,6 +35,13 @@ codex mcp list
 ```
 
 ## 工具
+
+- `list_service_templates` 列出基础服务模板。
+- `list_service_instances` 列出服务的环境、节点、版本和观测状态。
+- `get_service_instance` 按 `service_id` 查看实例详情、应用账号名称和关联部署。
+- `inspect_service_runtime` 按 `service_id` 查看自部署实例实际运行的镜像和数据挂载。
+- 已绑定服务的应用通过现有发布预检核对目标环境的服务连通性和认证。服务模板部署和账号配置从桌面端完成。
+
 
 只读工具：
 
@@ -94,7 +101,7 @@ codex mcp list
 - `delete_project`
 - `delete_deployment`
 
-远程变更工具带有 MCP destructive/open-world 标记，并在说明中要求 AI 仅在用户明确要求具体操作后调用；创建和更新配置标记为非破坏性的本地写入。删除工具只删除 iDeploy 本地配置，但仍要求 `confirm=true`。Registry、SSH 和 Keychain 凭据不会作为工具参数或结果返回。`list_deployment_environment` 会返回普通变量值；秘密变量仅返回名称、类型和 `configured` 状态。MCP 不接受原始部署秘密；`request_deployment_secret_input` 会在本机打开隐藏输入框并直接保存到 macOS Keychain。
+远程变更工具带有 MCP destructive/open-world 标记，并在说明中要求 AI 仅在用户明确要求具体操作后调用。创建和更新配置标记为非破坏性的本地写入。删除工具只删除 iDeploy 本地配置，要求 `confirm=true`。Registry 和 SSH 凭据不会作为工具参数或结果返回。`list_deployment_environment` 会返回普通变量值。秘密变量仅返回名称、类型和 `configured` 状态。`request_deployment_secret_input` 会在本机打开隐藏输入框，输入值加密保存。
 
 Agent 安装、更新和卸载会返回任务 ID，可用 `get_job` 或 `wait_job` 跟踪。卸载会删除远端 Agent 和本机配对凭据，保留现有容器与证书。域名与 DNS 工具目前只提供查询，DNS 记录编辑、证书申请和入口代理变更仍由桌面端执行。项目 Dockerfile／Compose 可能包含明文凭据，MCP 暂不提供文件原文的读取与编辑工具。
 

@@ -12,18 +12,6 @@ import (
 	"ideploy/internal/sharedworkspace"
 )
 
-func (s *Server) releaseVaultKey(ctx context.Context) ([]byte, error) {
-	var raw string
-	if err := s.db.QueryRowContext(ctx, `SELECT configuration FROM shared_vault WHERE id=1`).Scan(&raw); err != nil {
-		return nil, err
-	}
-	var config sharedworkspace.VaultConfig
-	if err := json.Unmarshal([]byte(raw), &config); err != nil {
-		return nil, err
-	}
-	return sharedworkspace.VaultKey(config)
-}
-
 func (s *Server) decryptReleaseManifest(ctx context.Context, jobID, raw string) (string, error) {
 	key, err := s.releaseVaultKey(ctx)
 	if err != nil {

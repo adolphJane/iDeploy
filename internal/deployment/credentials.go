@@ -3,10 +3,9 @@ package deployment
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os/exec"
-	"runtime"
 	"strings"
+
+	"ideploy/internal/credentialstore"
 )
 
 const environmentSecretService = "com.ideploy.deployment.environment"
@@ -26,48 +25,33 @@ func environmentSecretAccount(ref string) (string, bool) {
 	return account, account != ""
 }
 
-func SaveEnvironmentSecret(ctx context.Context, ref, secret string) error {
+func SaveEnvironmentSecret(ctx context.Context, ref, value string) error {
 	account, ok := environmentSecretAccount(ref)
-	if !ok || secret == "" {
+	if !ok || value == "" {
 		return errors.New("部署环境秘密不能为空")
 	}
-	if strings.ContainsAny(secret, "\r\n") {
+	if strings.ContainsAny(value, "\r\n") {
 		return errors.New("部署环境秘密暂不支持换行")
 	}
-	if runtime.GOOS != "darwin" {
-		return errors.New("当前平台暂不支持系统钥匙串秘密存储")
-	}
-	output, err := exec.CommandContext(ctx, "security", "add-generic-password", "-a", account, "-s", environmentSecretService, "-w", secret, "-U").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("保存部署环境秘密到系统钥匙串: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Save(ctx, credentialstore.Location{Ref: ref, Service: environmentSecretService, Account: account}, value)
 }
 
 func LoadEnvironmentSecret(ctx context.Context, ref string) (string, error) {
 	account, ok := environmentSecretAccount(ref)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return "", ErrEnvironmentSecretUnavailable
 	}
-	output, err := exec.CommandContext(ctx, "security", "find-generic-password", "-a", account, "-s", environmentSecretService, "-w").Output()
-	if err != nil {
+	value, err := credentialstore.Load(ctx, credentialstore.Location{Ref: ref, Service: environmentSecretService, Account: account})
+	if errors.Is(err, credentialstore.ErrUnavailable) {
 		return "", ErrEnvironmentSecretUnavailable
 	}
-	secret := strings.TrimSuffix(string(output), "\n")
-	if secret == "" {
-		return "", ErrEnvironmentSecretUnavailable
-	}
-	return secret, nil
+	return value, err
 }
 
 func DeleteEnvironmentSecret(ctx context.Context, ref string) error {
 	account, ok := environmentSecretAccount(ref)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return nil
 	}
-	output, err := exec.CommandContext(ctx, "security", "delete-generic-password", "-a", account, "-s", environmentSecretService).CombinedOutput()
-	if err != nil && !strings.Contains(string(output), "could not be found") {
-		return fmt.Errorf("从系统钥匙串删除部署环境秘密: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Delete(ctx, credentialstore.Location{Ref: ref, Service: environmentSecretService, Account: account})
 }

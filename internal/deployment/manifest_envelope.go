@@ -109,6 +109,10 @@ func openManifestWithKey(key []byte, envelope string) (string, error) {
 	return string(plain), nil
 }
 
+func SealManifestEnvelope(ctx context.Context, value string) (string, error) {
+	return sealManifest(ctx, value)
+}
+
 func OpenManifestEnvelope(ctx context.Context, envelope string) (string, error) {
 	return openManifest(ctx, envelope)
 }

@@ -14,6 +14,7 @@ import (
 
 	"ideploy/internal/buildexecutor"
 	"ideploy/internal/deployment"
+	"ideploy/internal/domain"
 	"ideploy/internal/gitauth"
 	"ideploy/internal/job"
 	"ideploy/internal/platform/toolchain"
@@ -368,7 +369,7 @@ func loadRegistryPushPassword(ctx context.Context, connection registry.Connectio
 	}
 	password, err := registry.LoadPassword(ctx, connection.CredentialRef)
 	if err != nil {
-		return "", errors.New("无法从系统钥匙串读取镜像仓库凭据，请重新保存用户名和密码或 Token")
+		return "", errors.New("无法读取已保存的镜像仓库凭据，请重新保存用户名和密码或 Token")
 	}
 	if err := validateRegistryPushCredentials(connection.Username, password); err != nil {
 		return "", err
@@ -456,6 +457,9 @@ func (s *SystemService) deploymentReleaseHandler(ctx context.Context, task job.J
 	if err := s.checkDeploymentDatabase(ctx, target, host); err != nil {
 		return err
 	}
+	if err := s.prepareServiceRelease(ctx, target, host, release.ID, ""); err != nil {
+		return err
+	}
 	platformOutput, err := server.NewRemote().DockerPlatform(ctx, host)
 	if err != nil {
 		return fmt.Errorf("读取目标服务器 Docker 架构: %w", err)
@@ -504,6 +508,24 @@ func (s *SystemService) deploymentReleaseHandler(ctx context.Context, task job.J
 			return err
 		}
 	}
+	var runtimeConfig string
+	var runtimeIntent domain.PublishPath
+	var runtimeRevision int64
+	if target.WorkloadKind == "compose" && target.ComposeRuntimePath != "" {
+		runtimeTarget, err := deployments.Get(ctx, target.ID)
+		if err != nil {
+			return err
+		}
+		runtimeIntent, err = s.releasePathIntent(ctx, release.ID)
+		if err != nil {
+			return err
+		}
+		runtimeConfig, err = s.resolveComposeRuntime(ctx, runtimeTarget, source.root, release.ArtifactTag(), basePath, release.ID)
+		if err != nil {
+			return err
+		}
+		runtimeRevision = runtimeTarget.EnvironmentRevision
+	}
 	if err := deployments.UpdateRelease(ctx, release.ID, deployment.ReleaseBuilding, "正在构建镜像", "", source.revision, ""); err != nil {
 		return err
 	}
@@ -535,6 +557,16 @@ func (s *SystemService) deploymentReleaseHandler(ctx context.Context, task job.J
 	}
 	if target.WorkloadKind == "compose" {
 		imageRef = "compose:" + target.WorkloadName + ":" + release.Version
+		if runtimeConfig != "" {
+			manifest, err = snapshotPushedComposeRuntime(ctx, deployments, release.ID, target, imageRef, source.revision, manifest, runtimeConfig, runtimeIntent)
+			if err != nil {
+				return err
+			}
+			release.EnvironmentRevision = runtimeRevision
+			if err := deployments.SetReleaseEnvironmentRevision(ctx, release.ID, release.EnvironmentRevision); err != nil {
+				return err
+			}
+		}
 	}
 	if err := deployments.UpdateRelease(ctx, release.ID, deployment.ReleasePulling, "服务器正在拉取镜像", imageRef, source.revision, manifest); err != nil {
 		return err
@@ -627,6 +659,10 @@ func (s *SystemService) deploymentArtifactHandler(ctx context.Context, task job.
 	if err := checkDeploymentJobTarget(task, target, payload.Environment); err != nil {
 		return err
 	}
+	if !rollback && (release.PromotedFromID != "" || target.ComposeRuntimePath != "") &&
+		(release.EnvironmentRevision != source.EnvironmentRevision || target.EnvironmentRevision != source.EnvironmentRevision) {
+		return errors.New("保存制品时的运行配置已变化，请重新审核后发布")
+	}
 	if !rollback {
 		if err := s.validateReleasePathReady(ctx, release.ID, target.ServerID); err != nil {
 			return err
@@ -653,6 +689,9 @@ func (s *SystemService) deploymentArtifactHandler(ctx context.Context, task job.
 			return err
 		}
 	}
+	if err := s.prepareServiceRelease(ctx, target, host, release.ID, source.ID); err != nil {
+		return err
+	}
 	projects, err := s.projectStore()
 	if err != nil {
 		return err
@@ -661,7 +700,7 @@ func (s *SystemService) deploymentArtifactHandler(ctx context.Context, task job.
 	if err != nil {
 		return err
 	}
-	if target.WorkloadKind == "container" && projectValue.SourceKind == project.SourceLocal {
+	if (rollback || release.PromotedFromID == "") && target.WorkloadKind == "container" && projectValue.SourceKind == project.SourceLocal {
 		resolvedPorts, err := project.ResolveContainerPorts(projectValue.LocalPath, projectValue.ContextPath, projectValue.DockerfilePath, target.ContainerPorts)
 		if err != nil {
 			return err
@@ -674,21 +713,34 @@ func (s *SystemService) deploymentArtifactHandler(ctx context.Context, task job.
 		}
 	}
 	remote := server.NewRemote()
-	registries, err := s.registryStore()
-	if err != nil {
-		return err
-	}
-	registryValue, err := registries.Get(ctx, source.RegistryID)
-	if err != nil {
-		return err
-	}
-	if registryValue.CredentialRef != "" {
-		password, err := registry.LoadPassword(ctx, registryValue.CredentialRef)
+	if !rollback && release.PromotedFromID != "" {
+		if err := s.validateDeploymentPortAvailability(ctx, target, host); err != nil {
+			return err
+		}
+		images, err := releaseImageReferences(target, source.ImageRef, source.Manifest)
 		if err != nil {
 			return err
 		}
-		if err := remote.LoginRegistry(ctx, host, registry.DockerHost(registryValue.Endpoint), registryValue.Username, password); err != nil {
-			return fmt.Errorf("登录服务器 Docker 镜像仓库: %w", err)
+		if err := s.pullPromotionImages(ctx, remote, host, target, task.ID, release.RegistryID, images); err != nil {
+			return err
+		}
+	} else {
+		registries, err := s.registryStore()
+		if err != nil {
+			return err
+		}
+		registryValue, err := registries.Get(ctx, source.RegistryID)
+		if err != nil {
+			return err
+		}
+		if registryValue.CredentialRef != "" {
+			password, err := registry.LoadPassword(ctx, registryValue.CredentialRef)
+			if err != nil {
+				return err
+			}
+			if err := remote.LoginRegistry(ctx, host, registry.DockerHost(registryValue.Endpoint), registryValue.Username, password); err != nil {
+				return fmt.Errorf("登录服务器 Docker 镜像仓库: %w", err)
+			}
 		}
 	}
 	detail := "正在拉取失败发布的已有制品"
@@ -738,7 +790,17 @@ func (s *SystemService) deployAndCheckContainer(ctx context.Context, deployments
 		currentTarget.WorkloadKind != target.WorkloadKind || currentTarget.WorkloadName != target.WorkloadName {
 		return errors.New("部署目标已变更，请重新提交发布")
 	}
+	if release.PromotedFromID != "" && currentTarget.EnvironmentRevision != release.EnvironmentRevision {
+		return errors.New("正式环境的运行变量已变化，请重新确认发布")
+	}
 	target = currentTarget
+	serviceConfiguration, err := s.serviceReleaseConfiguration(ctx, release.ID)
+	if err != nil {
+		return err
+	}
+	if err := mergeServiceVariables(environment, serviceConfiguration.Variables); err != nil {
+		return err
+	}
 	policy, err := publicationRuntimePolicy(ctx, deployments, target, release)
 	if err != nil {
 		return err
@@ -807,7 +869,7 @@ func (s *SystemService) deployAndCheckContainer(ctx context.Context, deployments
 	if pathApplied || errors.As(err, &ingressStateError) {
 		return fmt.Errorf("%w；Nginx 已指向新容器，保留新容器以避免中断访问，请核对入口状态后重试", err)
 	}
-	restoreContext, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	restoreContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 75*time.Second)
 	defer cancel()
 	if restoreErr := remote.RollbackContainerReplacementWithAgent(restoreContext, host, target.ServerID, jobID, replacement); restoreErr != nil {
 		return errors.Join(err, fmt.Errorf("恢复上一容器失败: %w", restoreErr))
@@ -837,6 +899,16 @@ func (s *SystemService) finishReleaseHealthCheck(ctx context.Context, deployment
 		return err
 	}
 	if err := checkPublicationAfter(ctx, deployments, server.NewRemote(), host, target, release, containers, imageRef, manifest); err != nil {
+		return err
+	}
+	if release.PromotedFromID != "" {
+		observed := release
+		observed.ImageRef, observed.Manifest = imageRef, manifest
+		if _, err := verifyPromotionRuntime(ctx, server.NewRemote(), host, target, observed, true); err != nil {
+			return fmt.Errorf("正式环境镜像验收失败: %w", err)
+		}
+	}
+	if err := s.verifyReleaseServiceNetworks(ctx, release.ID, target, host, manifest); err != nil {
 		return err
 	}
 	if onHealthy != nil {

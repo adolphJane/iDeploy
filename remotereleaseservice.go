@@ -67,7 +67,7 @@ func (s *SystemService) buildRemoteRelease(ctx context.Context, store *deploymen
 	}
 	defer func() {
 		if ctx.Err() != nil {
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 			defer cancel()
 			s.deliverRemoteCancellation(cancelCtx, client, requestID)
 		}

@@ -3,10 +3,9 @@ package registry
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os/exec"
-	"runtime"
 	"strings"
+
+	"ideploy/internal/credentialstore"
 )
 
 const registryPasswordService = "com.ideploy.registry.password"
@@ -26,45 +25,30 @@ func credentialAccount(ref string) (string, bool) {
 	return account, account != ""
 }
 
-func SavePassword(ctx context.Context, ref, password string) error {
+func SavePassword(ctx context.Context, ref, value string) error {
 	account, ok := credentialAccount(ref)
-	if !ok || password == "" {
+	if !ok || value == "" {
 		return errors.New("镜像仓库密码不能为空")
 	}
-	if runtime.GOOS != "darwin" {
-		return errors.New("当前平台暂不支持系统钥匙串密码存储")
-	}
-	command := exec.CommandContext(ctx, "security", "add-generic-password", "-a", account, "-s", registryPasswordService, "-w", password, "-U")
-	if output, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("保存镜像仓库密码到系统钥匙串: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Save(ctx, credentialstore.Location{Ref: ref, Service: registryPasswordService, Account: account}, value)
 }
 
 func LoadPassword(ctx context.Context, ref string) (string, error) {
 	account, ok := credentialAccount(ref)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return "", ErrCredentialUnavailable
 	}
-	output, err := exec.CommandContext(ctx, "security", "find-generic-password", "-a", account, "-s", registryPasswordService, "-w").Output()
-	if err != nil {
+	value, err := credentialstore.Load(ctx, credentialstore.Location{Ref: ref, Service: registryPasswordService, Account: account})
+	if errors.Is(err, credentialstore.ErrUnavailable) {
 		return "", ErrCredentialUnavailable
 	}
-	password := strings.TrimSuffix(string(output), "\n")
-	if password == "" {
-		return "", ErrCredentialUnavailable
-	}
-	return password, nil
+	return value, err
 }
 
 func DeletePassword(ctx context.Context, ref string) error {
 	account, ok := credentialAccount(ref)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return nil
 	}
-	output, err := exec.CommandContext(ctx, "security", "delete-generic-password", "-a", account, "-s", registryPasswordService).CombinedOutput()
-	if err != nil && !strings.Contains(string(output), "could not be found") {
-		return fmt.Errorf("从系统钥匙串删除镜像仓库密码: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Delete(ctx, credentialstore.Location{Ref: ref, Service: registryPasswordService, Account: account})
 }

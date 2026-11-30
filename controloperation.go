@@ -32,6 +32,10 @@ type ControlOperationResultView struct {
 var controlRequestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$`)
 
 func executeIdempotentCLIRequest(ctx context.Context, service *SystemService, request cliRequest) cliResponse {
+	if request.Command == "native.call" && request.NativeMethod == revealCredentialMethod {
+		// A plaintext credential must never be written to a durable receipt.
+		return executeCLIRequest(ctx, service, request)
+	}
 	request.RequestID = strings.TrimSpace(request.RequestID)
 	if request.RequestID == "" || request.Command == "operation.get" || service == nil {
 		return executeCLIRequest(ctx, service, request)
@@ -192,7 +196,7 @@ func recoverInterruptedControlOperations(ctx context.Context, db *sql.DB) error 
 			response_json=(SELECT json_object('ok',json('true'),'data',json_object(
 				'id',j.id,'type',j.type,'lockKey',j.lock_key,'status',j.status,'progress',j.progress,'message',j.message))
 				FROM jobs j WHERE j.control_request_id=control_operations.id)
-		WHERE command='deployment.publish' AND status='running'
+		WHERE command IN ('deployment.publish','deployment.promote') AND status='running'
 			AND EXISTS (SELECT 1 FROM jobs j WHERE j.control_request_id=control_operations.id)
 	`, now)
 	if err != nil {

@@ -16,12 +16,15 @@ func preserveDeploymentAssociations(input *Input, current Target) {
 	if input.Environment == "" {
 		input.Environment = current.Environment
 	}
+	if input.ComposeRuntimePath == nil {
+		input.ComposeRuntimePath = &current.ComposeRuntimePath
+	}
 	if input.DatabaseConnectionID == nil {
 		input.DatabaseConnectionID = &current.DatabaseConnectionID
 	}
 }
 
-func databaseConnectionID(value *string) string {
+func trimmedOptional(value *string) string {
 	if value == nil {
 		return ""
 	}

@@ -23,32 +23,36 @@ const (
 )
 
 type Connection struct {
-	Environment   string
-	ID            string
-	Name          string
-	Driver        Driver
-	Host          string
-	Port          int
-	DatabaseName  string
-	Username      string
-	SSLMode       string
-	CredentialRef string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	LastConnected *time.Time
-	LastError     string
+	Source            string
+	ManagedInstanceID string
+	Environment       string
+	ID                string
+	Name              string
+	Driver            Driver
+	Host              string
+	Port              int
+	DatabaseName      string
+	Username          string
+	SSLMode           string
+	CredentialRef     string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	LastConnected     *time.Time
+	LastError         string
 }
 
 type NewConnection struct {
-	Environment   string
-	Name          string
-	Driver        Driver
-	Host          string
-	Port          int
-	DatabaseName  string
-	Username      string
-	SSLMode       string
-	CredentialRef string
+	Source            string
+	ManagedInstanceID string
+	Environment       string
+	Name              string
+	Driver            Driver
+	Host              string
+	Port              int
+	DatabaseName      string
+	Username          string
+	SSLMode           string
+	CredentialRef     string
 }
 
 func (input NewConnection) Validate() (NewConnection, error) {
@@ -56,6 +60,17 @@ func (input NewConnection) Validate() (NewConnection, error) {
 	input.Environment, err = environment.Normalize(input.Environment)
 	if err != nil {
 		return input, err
+	}
+	if input.Source == "" {
+		input.Source = "unspecified"
+	}
+	switch input.Source {
+	case "unspecified", "self_deployed", "cloud":
+	default:
+		return input, errors.New("数据库来源无效")
+	}
+	if input.ManagedInstanceID != "" && input.Source != "self_deployed" {
+		return input, errors.New("受管数据库实例的连接须标记为自部署")
 	}
 	input.Name = strings.TrimSpace(input.Name)
 	input.Host = strings.TrimSpace(input.Host)
@@ -86,12 +101,6 @@ func (input NewConnection) Validate() (NewConnection, error) {
 	}
 	if len(input.DatabaseName) > 128 || strings.ContainsAny(input.DatabaseName, "\r\n\x00") {
 		return input, errors.New("数据库名称无效")
-	}
-	// MySQL can authenticate without selecting a default database. This lets the
-	// browser enumerate only the databases available to the supplied account.
-	// PostgreSQL needs a database as part of its connection target.
-	if input.Driver == DriverPostgres && input.DatabaseName == "" {
-		return input, errors.New("PostgreSQL 连接需要指定数据库名称")
 	}
 	if input.Username == "" || len(input.Username) > 128 || strings.ContainsAny(input.Username, "\r\n\x00") {
 		return input, errors.New("数据库用户名无效")

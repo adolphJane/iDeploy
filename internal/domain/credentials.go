@@ -3,10 +3,9 @@ package domain
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os/exec"
-	"runtime"
 	"strings"
+
+	"ideploy/internal/credentialstore"
 )
 
 const dnsSecretService = "com.ideploy.alidns.access-key-secret"
@@ -33,45 +32,30 @@ func credentialAccount(ref string) (string, string, bool) {
 	return account, service, account != "" && !strings.ContainsAny(account, ":/\r\n")
 }
 
-func SaveDNSSecret(ctx context.Context, ref, secret string) error {
+func SaveDNSSecret(ctx context.Context, ref, value string) error {
 	account, service, ok := credentialAccount(ref)
-	if !ok || secret == "" {
+	if !ok || value == "" {
 		return errors.New("DNS 连接凭据不能为空")
 	}
-	if runtime.GOOS != "darwin" {
-		return errors.New("当前平台暂不支持系统钥匙串存储")
-	}
-	cmd := exec.CommandContext(ctx, "security", "add-generic-password", "-a", account, "-s", service, "-w", secret, "-U")
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("保存 DNS 凭据到钥匙串失败: %w", err)
-	}
-	return nil
+	return credentialstore.Save(ctx, credentialstore.Location{Ref: ref, Service: service, Account: account}, value)
 }
 
 func LoadDNSSecret(ctx context.Context, ref string) (string, error) {
 	account, service, ok := credentialAccount(ref)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return "", errors.New("DNS 连接凭据不可用")
 	}
-	out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-a", account, "-s", service, "-w").Output()
-	if err != nil {
+	value, err := credentialstore.Load(ctx, credentialstore.Location{Ref: ref, Service: service, Account: account})
+	if errors.Is(err, credentialstore.ErrUnavailable) {
 		return "", errors.New("DNS 连接凭据不可用")
 	}
-	secret := strings.TrimSuffix(string(out), "\n")
-	if secret == "" {
-		return "", errors.New("DNS 连接凭据不可用")
-	}
-	return secret, nil
+	return value, err
 }
 
 func DeleteDNSSecret(ctx context.Context, ref string) error {
 	account, service, ok := credentialAccount(ref)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return nil
 	}
-	out, err := exec.CommandContext(ctx, "security", "delete-generic-password", "-a", account, "-s", service).CombinedOutput()
-	if err != nil && !strings.Contains(string(out), "could not be found") {
-		return fmt.Errorf("删除 DNS 钥匙串凭据失败: %w", err)
-	}
-	return nil
+	return credentialstore.Delete(ctx, credentialstore.Location{Ref: ref, Service: service, Account: account})
 }

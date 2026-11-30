@@ -1,13 +1,11 @@
 package agent
 
 import (
-	"bufio"
 	"errors"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -26,15 +24,6 @@ type Memory struct {
 	UsedBytes      uint64 `json:"usedBytes"`
 	SwapTotalBytes uint64 `json:"swapTotalBytes"`
 	SwapFreeBytes  uint64 `json:"swapFreeBytes"`
-	Error          string `json:"error,omitempty"`
-}
-
-type Storage struct {
-	Status         string `json:"status"`
-	MountPoint     string `json:"mountPoint"`
-	TotalBytes     uint64 `json:"totalBytes"`
-	AvailableBytes uint64 `json:"availableBytes"`
-	UsedBytes      uint64 `json:"usedBytes"`
 	Error          string `json:"error,omitempty"`
 }
 
@@ -138,62 +127,6 @@ func readMemory() Memory {
 		return Memory{Status: "error", Error: err.Error()}
 	}
 	return value
-}
-
-func mountFor(path string) (string, error) {
-	file, err := os.Open("/proc/self/mountinfo")
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	best := ""
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 5 {
-			continue
-		}
-		mount := strings.ReplaceAll(fields[4], `\040`, " ")
-		if (path == mount || strings.HasPrefix(path, strings.TrimRight(mount, "/")+"/")) && len(mount) > len(best) {
-			best = mount
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return "", err
-	}
-	if best == "" {
-		return "", errors.New("mount not found")
-	}
-	return best, nil
-}
-
-func readStorage(dockerRoot string) []Storage {
-	paths := []string{"/"}
-	if dockerRoot != "" {
-		paths = append(paths, dockerRoot)
-	}
-	seen := map[string]bool{}
-	result := []Storage{}
-	for _, path := range paths {
-		mount, err := mountFor(path)
-		if err != nil {
-			result = append(result, Storage{Status: "error", MountPoint: path, Error: err.Error()})
-			continue
-		}
-		if seen[mount] {
-			continue
-		}
-		seen[mount] = true
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(mount, &stat); err != nil {
-			result = append(result, Storage{Status: "error", MountPoint: mount, Error: err.Error()})
-			continue
-		}
-		total := stat.Blocks * uint64(stat.Bsize)
-		available := stat.Bavail * uint64(stat.Bsize)
-		result = append(result, Storage{Status: "ok", MountPoint: mount, TotalBytes: total, AvailableBytes: available, UsedBytes: total - available})
-	}
-	return result
 }
 
 type Sampler struct {

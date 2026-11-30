@@ -198,7 +198,7 @@ struct RegistriesPage: View {
                 RegistryInfoRow(key: "类型", value: registry["kind"].string.uppercased())
                 RegistryInfoRow(key: "地址", value: registry["endpoint"].string)
                 RegistryInfoRow(key: "用户名", value: registry["username"].string)
-                RegistryInfoRow(key: "凭据", value: registry["credentialConfigured"].bool ? "已保存到钥匙串" : "未设置")
+                RegistryInfoRow(key: "凭据", value: registry["credentialConfigured"].bool ? "已加密保存" : "未设置")
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -898,12 +898,12 @@ struct RegistryFormView: View {
                             }
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("密码或 Token").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                                SecureField("输入密码或访问令牌", text: $password)
-                                    .textFieldStyle(.roundedBorder)
+                                AppCredentialField("输入密码或访问令牌", text: $password,
+                                                   saved: SavedCredential("registry", entry: registry))
                             }
                         }
                         if registry != nil {
-                            Label("留空将保留钥匙串中已保存的凭据。", systemImage: "key.horizontal")
+                            Label("留空将保留已保存的凭据。", systemImage: "key.horizontal")
                                 .font(.system(size: 11))
                                 .foregroundStyle(DeployStyle.muted)
                         }

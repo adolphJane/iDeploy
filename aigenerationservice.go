@@ -36,14 +36,14 @@ type DockerfileSaveInput struct {
 }
 
 func (s *SystemService) GetAISettings() (AISettingsView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	_, err := ai.LoadAPIKey(ctx)
 	return AISettingsView{DeepSeekConfigured: err == nil}, nil
 }
 
 func (s *SystemService) SaveDeepSeekAPIKey(key string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	if strings.TrimSpace(key) == "" {
 		return ai.DeleteAPIKey(ctx)
@@ -56,7 +56,7 @@ func (s *SystemService) GenerateDockerfile(input DockerfileGenerationInput) (Doc
 	if err != nil {
 		return DockerfileGenerationView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	ctx, cancel := s.credentialTimeout(6 * time.Second)
 	defer cancel()
 	value, err := projects.Get(ctx, strings.TrimSpace(input.ProjectID))
 	if err != nil {

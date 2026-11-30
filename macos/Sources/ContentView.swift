@@ -29,6 +29,7 @@ struct ContentView: View {
                         case .overview: OverviewPage()
                         case .deployments: DeploymentsPage()
                         case .servers: ServersPage()
+                        case .baseServices: BaseServicesPage()
                         case .domains: DomainsPage()
                         case .projects: ProjectsPage()
                         case .registries: RegistriesPage()

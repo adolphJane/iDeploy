@@ -254,7 +254,7 @@ func (s *SystemService) CreateDNSConnection(input DNSConnectionInput) (domain.DN
 	if err != nil {
 		return domain.DNSConnection{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	value, err := store.CreateDNSConnection(ctx, input.Provider, input.Name, input.AccessKeyID)
 	if err != nil {
@@ -272,7 +272,7 @@ func (s *SystemService) UpdateDNSConnection(id string, input DNSConnectionInput)
 	if err != nil {
 		return domain.DNSConnection{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	current, err := store.GetDNSConnection(ctx, id)
 	if err != nil {
@@ -356,7 +356,7 @@ func (s *SystemService) TestSavedDNSConnection(input SavedDNSConnectionTestInput
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	connection, err := store.GetDNSConnection(ctx, input.ID)
 	if err != nil {
@@ -384,7 +384,7 @@ func (s *SystemService) DeleteDNSConnection(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	value, err := store.GetDNSConnection(ctx, id)
 	if err != nil {
@@ -444,7 +444,7 @@ func (s *SystemService) dnsConnectionForDomain(ctx context.Context, domainID str
 }
 
 func (s *SystemService) ListDNSRecords(domainID string) ([]domain.DNSRecord, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	value, connection, secret, err := s.dnsConnectionForDomain(ctx, domainID)
 	if err != nil {
@@ -480,7 +480,7 @@ func (s *SystemService) PrepareDNSRecordBinding(domainID, recordID string) (doma
 		if err != nil {
 			return domain.Host{}, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := s.credentialTimeout(5 * time.Second)
 		defer cancel()
 		return store.EnsureDNSRecordHost(ctx, domainID, record)
 	}
@@ -488,7 +488,7 @@ func (s *SystemService) PrepareDNSRecordBinding(domainID, recordID string) (doma
 }
 
 func (s *SystemService) AddDNSRecord(input AliDNSRecordChange) (domain.DNSRecord, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	value, connection, secret, err := s.dnsConnectionForDomain(ctx, input.DomainID)
 	if err != nil {
@@ -508,7 +508,7 @@ func (s *SystemService) AddDNSRecord(input AliDNSRecordChange) (domain.DNSRecord
 }
 
 func (s *SystemService) UpdateDNSRecord(input AliDNSRecordChange) (domain.DNSRecord, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	value, connection, secret, err := s.dnsConnectionForDomain(ctx, input.DomainID)
 	if err != nil {
@@ -528,7 +528,7 @@ func (s *SystemService) UpdateDNSRecord(input AliDNSRecordChange) (domain.DNSRec
 }
 
 func (s *SystemService) SetDNSRecordStatus(domainID, recordID, status string, expectedUpdatedAt int64) (domain.DNSRecord, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	_, connection, _, err := s.dnsConnectionForDomain(ctx, domainID)
 	if err != nil {
@@ -541,7 +541,7 @@ func (s *SystemService) SetDNSRecordStatus(domainID, recordID, status string, ex
 }
 
 func (s *SystemService) DeleteDNSRecord(domainID, recordID string, expectedUpdatedAt int64) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	value, connection, secret, err := s.dnsConnectionForDomain(ctx, domainID)
 	if err != nil {

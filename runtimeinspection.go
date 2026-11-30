@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"sort"
 	"strings"
@@ -64,7 +63,7 @@ func (s *SystemService) InspectDeploymentRuntime(id string) (DeploymentRuntimeVi
 	if err != nil {
 		return DeploymentRuntimeView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	target, err := deployments.Get(ctx, strings.TrimSpace(id))
 	if err != nil {
@@ -98,7 +97,7 @@ func (s *SystemService) InspectDeploymentRuntime(id string) (DeploymentRuntimeVi
 	if remoteView.Stale {
 		return view, nil
 	}
-	inspectCtx, stop := context.WithTimeout(context.Background(), 55*time.Second)
+	inspectCtx, stop := s.credentialTimeout(55 * time.Second)
 	defer stop()
 	policy, err := deployments.RuntimePolicy(inspectCtx, target.ID)
 	if err != nil {
@@ -182,7 +181,7 @@ func (s *SystemService) GetContainerLogs(input ContainerLogsInput) (ContainerLog
 	if err != nil {
 		return ContainerLogsView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	host, err := servers.Get(ctx, input.ServerID)
 	if err != nil {

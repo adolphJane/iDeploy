@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
+
+	"ideploy/internal/credentialstore"
 )
 
 const (
@@ -20,45 +20,28 @@ const (
 
 var ErrAPIKeyUnavailable = errors.New("DeepSeek API Key 未配置")
 
+var deepSeekKeyLocation = credentialstore.Location{
+	Ref: "keychain:deepseek:api-key", Service: deepSeekKeychainSvc, Account: deepSeekKeychainAcct,
+}
+
 func SaveAPIKey(ctx context.Context, key string) error {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return errors.New("DeepSeek API Key 不能为空")
 	}
-	if runtime.GOOS != "darwin" {
-		return errors.New("当前平台暂不支持系统钥匙串密码存储")
-	}
-	command := exec.CommandContext(ctx, "security", "add-generic-password", "-a", deepSeekKeychainAcct, "-s", deepSeekKeychainSvc, "-w", key, "-U")
-	if output, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("保存 DeepSeek API Key 到系统钥匙串: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Save(ctx, deepSeekKeyLocation, key)
 }
 
 func LoadAPIKey(ctx context.Context) (string, error) {
-	if runtime.GOOS != "darwin" {
+	key, err := credentialstore.Load(ctx, deepSeekKeyLocation)
+	if errors.Is(err, credentialstore.ErrUnavailable) {
 		return "", ErrAPIKeyUnavailable
 	}
-	output, err := exec.CommandContext(ctx, "security", "find-generic-password", "-a", deepSeekKeychainAcct, "-s", deepSeekKeychainSvc, "-w").Output()
-	if err != nil {
-		return "", ErrAPIKeyUnavailable
-	}
-	key := strings.TrimSpace(string(output))
-	if key == "" {
-		return "", ErrAPIKeyUnavailable
-	}
-	return key, nil
+	return key, err
 }
 
 func DeleteAPIKey(ctx context.Context) error {
-	if runtime.GOOS != "darwin" {
-		return nil
-	}
-	output, err := exec.CommandContext(ctx, "security", "delete-generic-password", "-a", deepSeekKeychainAcct, "-s", deepSeekKeychainSvc).CombinedOutput()
-	if err != nil && !strings.Contains(string(output), "could not be found") {
-		return fmt.Errorf("从系统钥匙串删除 DeepSeek API Key: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Delete(ctx, deepSeekKeyLocation)
 }
 
 type completionRequest struct {

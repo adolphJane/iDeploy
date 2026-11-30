@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ const (
 )
 
 type Target struct {
+	ComposeRuntimePath         string
 	Environment                string
 	DatabaseConnectionID       string
 	BuildMode                  BuildMode
@@ -47,6 +49,7 @@ type Target struct {
 }
 
 type Input struct {
+	ComposeRuntimePath   *string
 	Environment          string
 	DatabaseConnectionID *string
 	BuildMode            BuildMode
@@ -74,6 +77,7 @@ const (
 )
 
 type Release struct {
+	PromotedFromID      string
 	ImageTag            string
 	BuildMode           BuildMode
 	SourceCommit        string
@@ -138,6 +142,8 @@ func ValidateEnvironmentName(name string) (string, error) {
 func NewEnvironmentVariableID() (string, error) { return newID() }
 
 type ReleaseInput struct {
+	PromotedFromID         string
+	SourceRevision         string
 	ExpectedPolicyRevision *int64
 	PolicySourceID         string
 	BuildMode              BuildMode
@@ -165,6 +171,18 @@ func (input Input) Validate() (Input, error) {
 		return input, errors.New("不支持的构建位置")
 	}
 	input.WorkloadName = strings.TrimSpace(input.WorkloadName)
+	if input.ComposeRuntimePath != nil {
+		file := strings.TrimSpace(*input.ComposeRuntimePath)
+		if file != "" && input.WorkloadKind == "compose" {
+			file = path.Clean(file)
+			if len(file) > 512 || file == "." || file == ".." || path.IsAbs(file) || strings.HasPrefix(file, "../") || strings.ContainsAny(file, "\\\x00\r\n") {
+				return input, errors.New("Compose 运行文件必须是项目内的相对路径")
+			}
+		} else {
+			file = ""
+		}
+		input.ComposeRuntimePath = &file
+	}
 	if input.WorkloadKind != "container" && input.WorkloadKind != "compose" {
 		return input, errors.New("请选择容器或 Compose 项目")
 	}

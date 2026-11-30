@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"ideploy/internal/agent"
+	"ideploy/internal/baseservice"
+	"ideploy/internal/credentialstore"
 	"ideploy/internal/databasebrowser"
 	"ideploy/internal/deployment"
 	"ideploy/internal/domain"
@@ -89,18 +91,22 @@ type RegistryInput struct {
 }
 
 type DatabaseConnectionInput struct {
-	Environment  string `json:"environment,omitempty"`
-	Name         string `json:"name"`
-	Driver       string `json:"driver"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	DatabaseName string `json:"databaseName"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	SSLMode      string `json:"sslMode"`
+	Source            string  `json:"source,omitempty"`
+	ManagedInstanceID *string `json:"managedInstanceId,omitempty"`
+	Environment       string  `json:"environment,omitempty"`
+	Name              string  `json:"name"`
+	Driver            string  `json:"driver"`
+	Host              string  `json:"host"`
+	Port              int     `json:"port"`
+	DatabaseName      string  `json:"databaseName"`
+	Username          string  `json:"username"`
+	Password          string  `json:"password"`
+	SSLMode           string  `json:"sslMode"`
 }
 
 type DatabaseConnectionView struct {
+	Source               string `json:"source"`
+	ManagedInstanceID    string `json:"managedInstanceId,omitempty"`
 	Environment          string `json:"environment"`
 	ID                   string `json:"id"`
 	Name                 string `json:"name"`
@@ -293,14 +299,16 @@ type RemoteContainerView struct {
 }
 
 type RemoteContainersView struct {
-	ObservedAt     string                 `json:"observedAt"`
-	Stale          bool                   `json:"stale"`
-	ServerID       string                 `json:"serverId"`
-	Status         string                 `json:"status"`
-	Detail         string                 `json:"detail"`
-	Containers     []RemoteContainerView  `json:"containers"`
-	ListeningPorts []server.ListeningPort `json:"listeningPorts"`
-	PortsError     string                 `json:"portsError"`
+	ObservedAt                string                       `json:"observedAt"`
+	Stale                     bool                         `json:"stale"`
+	ServerID                  string                       `json:"serverId"`
+	Status                    string                       `json:"status"`
+	Detail                    string                       `json:"detail"`
+	Containers                []RemoteContainerView        `json:"containers"`
+	ListeningPorts            []server.ListeningPort       `json:"listeningPorts"`
+	PortsError                string                       `json:"portsError"`
+	BaseServiceCandidates     []DockerBaseServiceCandidate `json:"baseServiceCandidates,omitempty"`
+	BaseServiceDiscoveryError string                       `json:"baseServiceDiscoveryError,omitempty"`
 }
 
 type ProjectInput struct {
@@ -342,6 +350,7 @@ type ProjectView struct {
 }
 
 type DeploymentInput struct {
+	ComposeRuntimePath   *string  `json:"composeRuntimePath,omitempty"`
 	Environment          string   `json:"environment,omitempty"`
 	DatabaseConnectionID *string  `json:"databaseConnectionId,omitempty"`
 	BuildMode            string   `json:"buildMode"`
@@ -375,6 +384,7 @@ type DeploymentVersionSuggestionView struct {
 }
 
 type DeploymentReleaseView struct {
+	PromotedFromID      string `json:"promotedFromId,omitempty"`
 	ImageTag            string `json:"imageTag,omitempty"`
 	BuildMode           string `json:"buildMode"`
 	SourceCommit        string `json:"sourceCommit"`
@@ -403,6 +413,8 @@ type DeploymentReleaseView struct {
 // deliberately not persisted here: the desktop queries Docker when rendering
 // the deployment page so an old local record is never presented as live.
 type DeploymentView struct {
+	LatestSuccessfulVersion    string   `json:"latestSuccessfulVersion,omitempty"`
+	ComposeRuntimePath         string   `json:"composeRuntimePath,omitempty"`
 	Environment                string   `json:"environment"`
 	DatabaseConnectionID       string   `json:"databaseConnectionId,omitempty"`
 	BuildMode                  string   `json:"buildMode"`
@@ -437,6 +449,7 @@ type SystemService struct {
 	vaultKey          []byte
 
 	db                   *sql.DB
+	credentials          *credentialstore.Store
 	store                *job.Store
 	registries           *registry.Store
 	databases            *databasebrowser.Store
@@ -533,6 +546,8 @@ func (s *SystemService) startWithPaths(ctx context.Context, serveControl bool, p
 		_ = runtimeLock.Release()
 		return err
 	}
+	credentials := credentialstore.New(db)
+	ctx = credentialstore.WithStore(ctx, credentials)
 	if err := recoverInterruptedControlOperations(ctx, db); err != nil {
 		db.Close()
 		_ = runtimeLock.Release()
@@ -556,6 +571,11 @@ func (s *SystemService) startWithPaths(ctx context.Context, serveControl bool, p
 		return err
 	}
 	if _, err := deployments.RecoverInterruptedReleases(ctx); err != nil {
+		db.Close()
+		_ = runtimeLock.Release()
+		return err
+	}
+	if err := baseservice.NewStore(db).RecoverObservations(ctx); err != nil {
 		db.Close()
 		_ = runtimeLock.Release()
 		return err
@@ -590,6 +610,8 @@ func (s *SystemService) startWithPaths(ctx context.Context, serveControl bool, p
 	runner.Register("system.diagnostic", diagnosticHandler)
 	runner.Register("registry.test", s.registryTestHandler)
 	runner.Register("server.probe", s.serverProbeHandler)
+	runner.Register("server.docker.install", s.installServerDockerHandler)
+	runner.Register("service.instance", s.baseServiceHandler)
 	runner.Register("server.agent.bootstrap", s.serverAgentBootstrapHandler)
 	runner.Register("server.agent.update", s.serverAgentBootstrapHandler)
 	runner.Register("server.agent.uninstall", s.serverAgentUninstallHandler)
@@ -601,6 +623,7 @@ func (s *SystemService) startWithPaths(ctx context.Context, serveControl bool, p
 	runner.Register("deployment.release", s.deploymentReleaseHandler)
 	runner.Register("deployment.rollback", s.deploymentRollbackHandler)
 	runner.Register("deployment.resume", s.deploymentResumeHandler)
+	runner.Register("deployment.promote", s.deploymentPromotionHandler)
 	runner.Register("domain.binding.apply", s.domainBindingHandler)
 	runner.Register("domain.binding.remove", s.domainBindingHandler)
 	runner.Register("domain.external.apply", s.externalRouteHandler)
@@ -612,6 +635,7 @@ func (s *SystemService) startWithPaths(ctx context.Context, serveControl bool, p
 
 	s.mu.Lock()
 	s.db = db
+	s.credentials = credentials
 	s.store = store
 	s.registries = registries
 	s.databases = databases
@@ -685,7 +709,16 @@ func (s *SystemService) CreateDatabaseConnection(input DatabaseConnectionInput) 
 	if err != nil {
 		return DatabaseConnectionView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelCheck()
+	if err := normalizeManagedConnection(checkCtx, store, &input); err != nil {
+		return DatabaseConnectionView{}, err
+	}
+	if err := s.TestDatabaseConnection(input); err != nil {
+		return DatabaseConnectionView{}, fmt.Errorf("连接测试失败：%w", err)
+	}
+
+	ctx, cancel := s.credentialTimeout(8 * time.Second)
 	defer cancel()
 	connection, err := store.Create(ctx, toDatabaseConnection(input, ""))
 	if err != nil {
@@ -710,35 +743,59 @@ func (s *SystemService) UpdateDatabaseConnection(id string, input DatabaseConnec
 	if err != nil {
 		return DatabaseConnectionView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	current, err := store.Get(ctx, id)
+	checkCtx, cancelCheck := s.credentialTimeout(8 * time.Second)
+	defer cancelCheck()
+	current, err := store.Get(checkCtx, id)
 	if err != nil {
 		return DatabaseConnectionView{}, err
 	}
 	if input.Environment == "" {
 		input.Environment = current.Environment
 	}
+	if input.Source == "" {
+		input.Source = current.Source
+	}
+	if input.ManagedInstanceID == nil && input.Source == "self_deployed" {
+		input.ManagedInstanceID = &current.ManagedInstanceID
+	}
+	if err := normalizeManagedConnection(checkCtx, store, &input); err != nil {
+		return DatabaseConnectionView{}, err
+	}
 	normalized, err := toDatabaseConnection(input, current.CredentialRef).Validate()
 	if err != nil {
 		return DatabaseConnectionView{}, err
 	}
 	if normalized.Environment != current.Environment {
-		if err := store.CanChangeEnvironment(ctx, id); err != nil {
+		if err := store.CanChangeEnvironment(checkCtx, id); err != nil {
 			return DatabaseConnectionView{}, err
 		}
 	}
 	credentialRef := current.CredentialRef
-	if strings.TrimSpace(input.Password) != "" {
+	replacePassword := strings.TrimSpace(input.Password) != ""
+	testInput := input
+	if !replacePassword {
+		if credentialRef == "" {
+			return DatabaseConnectionView{}, errors.New("请填写数据库密码")
+		}
+		testInput.Password, err = databasebrowser.LoadPassword(checkCtx, credentialRef)
+		if err != nil {
+			return DatabaseConnectionView{}, errors.New("已保存的数据库密码不可用，请重新填写密码")
+		}
+	}
+	if err := s.TestDatabaseConnection(testInput); err != nil {
+		return DatabaseConnectionView{}, fmt.Errorf("连接测试失败：%w", err)
+	}
+
+	ctx, cancel := s.credentialTimeout(8 * time.Second)
+	defer cancel()
+	if replacePassword {
 		credentialRef = databasebrowser.PasswordCredentialRef(id)
 		if err := databasebrowser.SavePassword(ctx, credentialRef, input.Password); err != nil {
 			return DatabaseConnectionView{}, err
 		}
 	}
-	if credentialRef == "" {
-		return DatabaseConnectionView{}, errors.New("请填写数据库密码")
-	}
-	updated, err := store.Update(ctx, id, toDatabaseConnection(input, credentialRef))
+	normalized.CredentialRef = credentialRef
+	updated, err := store.Update(ctx, id, normalized)
 	if err != nil {
 		return DatabaseConnectionView{}, err
 	}
@@ -750,7 +807,7 @@ func (s *SystemService) DeleteDatabaseConnection(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	credentialRef, err := store.Delete(ctx, id)
 	if err != nil {
@@ -765,6 +822,15 @@ func (s *SystemService) DeleteDatabaseConnection(id string) error {
 func (s *SystemService) TestDatabaseConnection(input DatabaseConnectionInput) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
+	if input.ManagedInstanceID != nil && *input.ManagedInstanceID != "" && strings.TrimSpace(input.DatabaseName) == "" {
+		store, err := s.databaseStore()
+		if err != nil {
+			return err
+		}
+		if err := normalizeManagedConnection(ctx, store, &input); err != nil {
+			return err
+		}
+	}
 	err := databasebrowser.Test(ctx, toDatabaseConnection(input, ""), input.Password)
 	return s.withDatabaseDiagnosticLog(input.Driver, input.Host, input.Port, input.DatabaseName, input.Username, input.SSLMode, err)
 }
@@ -892,7 +958,7 @@ func (s *SystemService) CreateRegistry(input RegistryInput) (RegistryView, error
 	if err != nil {
 		return RegistryView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	connection, err := registries.Create(ctx, registry.NewConnection{
 		Name:     input.Name,
@@ -935,7 +1001,7 @@ func (s *SystemService) TestRegistryConnection(input RegistryInput) (RegistryPro
 		return RegistryProbeView{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	result := probeRegistryForPublishing(ctx, registry.Connection{
 		Kind:     validated.Kind,
@@ -974,24 +1040,30 @@ func (s *SystemService) UpdateRegistry(id string, input RegistryInput) (Registry
 	if err != nil {
 		return RegistryView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	current, err := registries.Get(ctx, id)
 	if err != nil {
 		return RegistryView{}, err
 	}
+	config, err := (registry.NewConnection{
+		Name: input.Name, Kind: registry.Kind(input.Kind), Endpoint: input.Endpoint, Username: input.Username,
+	}).Validate()
+	if err != nil {
+		return RegistryView{}, err
+	}
 	credentialRef := current.CredentialRef
-	if strings.TrimSpace(input.Username) == "" {
+	if config.Username == "" {
 		credentialRef = ""
 	} else if input.Password != "" {
 		credentialRef = registry.PasswordCredentialRef(id)
 		if err := registry.SavePassword(ctx, credentialRef, input.Password); err != nil {
 			return RegistryView{}, err
 		}
-	} else if current.Username != strings.TrimSpace(input.Username) {
+	} else if current.Username != config.Username {
 		return RegistryView{}, errors.New("修改仓库用户名时需要同时输入新的密码或 Token")
 	}
-	updated, err := registries.Update(ctx, id, registry.NewConnection{Name: input.Name, Kind: registry.Kind(input.Kind), Endpoint: input.Endpoint, Username: input.Username}, credentialRef)
+	updated, err := registries.Update(ctx, id, config, credentialRef)
 	if err != nil {
 		return RegistryView{}, err
 	}
@@ -1008,7 +1080,7 @@ func (s *SystemService) ListRegistryProjects(id string) (RegistryProjectsView, e
 	if err != nil {
 		return RegistryProjectsView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := s.credentialTimeout(45 * time.Second)
 	defer cancel()
 	connection, err := registries.Get(ctx, id)
 	if err != nil {
@@ -1042,7 +1114,7 @@ func (s *SystemService) ListRegistryRepositories(id, projectName string) (Regist
 	if err != nil {
 		return RegistryRepositoriesView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := s.credentialTimeout(15 * time.Second)
 	defer cancel()
 	connection, err := registries.Get(ctx, id)
 	if err != nil {
@@ -1078,7 +1150,7 @@ func (s *SystemService) ListRepositoryArtifacts(registryID, repositoryName strin
 	if err != nil {
 		return RegistryArtifactsView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := s.credentialTimeout(15 * time.Second)
 	defer cancel()
 	connection, err := registries.Get(ctx, registryID)
 	if err != nil {
@@ -1147,7 +1219,7 @@ func (s *SystemService) CreateProject(input ProjectInput) (ProjectView, error) {
 		}
 		applyDetectedConfiguration(&value, inspection)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	created, err := projects.Create(ctx, value, inspection)
 	if err != nil {
@@ -1185,7 +1257,7 @@ func (s *SystemService) UpdateProject(id string, input ProjectInput) (ProjectVie
 		}
 		applyDetectedConfiguration(&value, inspection)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	previous, err := projects.Get(ctx, id)
 	if err != nil {
@@ -1262,7 +1334,7 @@ func (s *SystemService) DeleteProject(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	current, err := projects.Get(ctx, id)
 	if err != nil {
@@ -1305,6 +1377,10 @@ func (s *SystemService) ListDeployments() ([]DeploymentView, error) {
 	if err != nil {
 		return nil, err
 	}
+	versions, err := deployments.LatestSucceededVersions(ctx)
+	if err != nil {
+		return nil, err
+	}
 	result := make([]DeploymentView, 0, len(targets))
 	for _, target := range targets {
 		value, err := deploymentViewFor(ctx, projects, servers, target)
@@ -1314,6 +1390,7 @@ func (s *SystemService) ListDeployments() ([]DeploymentView, error) {
 		if err != nil {
 			return nil, err
 		}
+		value.LatestSuccessfulVersion = versions[target.ID]
 		result = append(result, value)
 	}
 	return result, nil
@@ -1341,7 +1418,7 @@ func (s *SystemService) CreateDeployment(input DeploymentInput) (DeploymentView,
 		return DeploymentView{}, err
 	}
 	target, err := deployments.Create(ctx, deployment.Input{
-		Environment: input.Environment, DatabaseConnectionID: input.DatabaseConnectionID,
+		Environment: input.Environment, DatabaseConnectionID: input.DatabaseConnectionID, ComposeRuntimePath: input.ComposeRuntimePath,
 		BuildMode: deployment.BuildMode(input.BuildMode),
 		ProjectID: input.ProjectID, ServerID: input.ServerID, WorkloadKind: input.WorkloadKind,
 		WorkloadName: input.WorkloadName, ContainerPorts: input.ContainerPorts, RestartPolicy: input.RestartPolicy,
@@ -1378,7 +1455,7 @@ func (s *SystemService) DeleteDeployment(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	refs, err := deployments.EnvironmentCredentialRefs(ctx, id)
 	if err != nil {
@@ -1423,7 +1500,7 @@ func (s *SystemService) CreateServer(input ServerInput) (ServerView, error) {
 	if err := validatePrivateKey(input.AuthMethod, input.PrivateKeyPath); err != nil {
 		return ServerView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	connection, err := servers.Create(ctx, server.NewConnection{
 		Name: input.Name, Host: input.Host, Port: input.Port, SSHUser: input.SSHUser,
@@ -1498,7 +1575,7 @@ func (s *SystemService) GetServerAgentStatus(serverID string) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := s.credentialTimeout(45 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, serverID)
 	if err != nil {
@@ -1513,7 +1590,8 @@ func (s *SystemService) GetServerAgentStatus(serverID string) (map[string]any, e
 	if err != nil {
 		return map[string]any{"status": "degraded", "detail": err.Error()}, nil
 	}
-	var greeting, samples map[string]any
+	var greeting map[string]any
+	var samples map[string]json.RawMessage
 	if err := json.Unmarshal(hello, &greeting); err != nil {
 		return nil, err
 	}
@@ -1556,7 +1634,7 @@ func (s *SystemService) UpdateServer(id string, input ServerInput) (ServerView, 
 	if input.AuthMethod == "" {
 		input.AuthMethod = server.AuthMethodAgent
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, id)
 	if err != nil {
@@ -1576,15 +1654,19 @@ func (s *SystemService) UpdateServer(id string, input ServerInput) (ServerView, 
 	if credentialRef == "" && input.AuthMethod == connection.AuthMethod && connection.CredentialRef != "" {
 		credentialRef = connection.CredentialRef
 	}
+	config, err := (server.NewConnection{
+		Name: input.Name, Host: input.Host, Port: input.Port, SSHUser: input.SSHUser,
+		AuthMethod: input.AuthMethod, PrivateKeyPath: input.PrivateKeyPath, CredentialRef: credentialRef,
+	}).Validate()
+	if err != nil {
+		return ServerView{}, err
+	}
 	if secret != "" {
 		if err := server.SavePassword(ctx, credentialRef, secret); err != nil {
 			return ServerView{}, err
 		}
 	}
-	updated, err := servers.UpdateConnection(ctx, id, server.NewConnection{
-		Name: input.Name, Host: input.Host, Port: input.Port, SSHUser: input.SSHUser,
-		AuthMethod: input.AuthMethod, PrivateKeyPath: input.PrivateKeyPath, CredentialRef: credentialRef,
-	})
+	updated, err := servers.UpdateConnection(ctx, id, config)
 	if err != nil {
 		return ServerView{}, err
 	}
@@ -1606,7 +1688,7 @@ func (s *SystemService) UpdateServerCredentials(id, authMethod, password string)
 	if err != nil {
 		return ServerView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, id)
 	if err != nil {
@@ -1634,7 +1716,7 @@ func (s *SystemService) TestServerConnection(input ServerConnectionInput) (Serve
 		if storeErr != nil {
 			return ServerConnectionTestView{}, storeErr
 		}
-		lookupCtx, lookupCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		lookupCtx, lookupCancel := s.credentialTimeout(3 * time.Second)
 		stored, storeErr := servers.Get(lookupCtx, input.ServerID)
 		lookupCancel()
 		if storeErr != nil {
@@ -1671,7 +1753,7 @@ func (s *SystemService) TestServerConnection(input ServerConnectionInput) (Serve
 	} else if input.AuthMethod == server.AuthMethodPrivateKey {
 		secret = input.PrivateKeyPassphrase
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := s.credentialTimeout(15 * time.Second)
 	defer cancel()
 	result := server.NewRemote().TestConnection(ctx, connection, secret)
 	return ServerConnectionTestView{Status: string(result.Status), Detail: result.Detail}, nil
@@ -1682,7 +1764,7 @@ func (s *SystemService) InspectSSHHostKey(input SSHHostKeyInput) (HostKeyView, e
 	if err != nil {
 		return HostKeyView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := s.credentialTimeout(12 * time.Second)
 	defer cancel()
 	value, err := server.InspectHostKey(ctx, connection)
 	if err != nil {
@@ -1696,7 +1778,7 @@ func (s *SystemService) TrustSSHHostKey(input SSHHostKeyInput, fingerprint strin
 	if err != nil {
 		return HostKeyView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := s.credentialTimeout(12 * time.Second)
 	defer cancel()
 	value, err := server.TrustHostKey(ctx, connection, fingerprint)
 	if err != nil {
@@ -1744,7 +1826,7 @@ func (s *SystemService) TestSavedServerConnection(id string) (ServerConnectionTe
 	if err != nil {
 		return ServerConnectionTestView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := s.credentialTimeout(15 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, id)
 	if err != nil {
@@ -1759,7 +1841,7 @@ func (s *SystemService) InspectServerHostKey(id string) (HostKeyView, error) {
 	if err != nil {
 		return HostKeyView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := s.credentialTimeout(12 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, id)
 	if err != nil {
@@ -1777,7 +1859,7 @@ func (s *SystemService) TrustServerHostKey(id, fingerprint string) (HostKeyView,
 	if err != nil {
 		return HostKeyView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := s.credentialTimeout(12 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, id)
 	if err != nil {
@@ -1795,7 +1877,7 @@ func (s *SystemService) ListRemoteContainers(serverID string) (RemoteContainersV
 	if err != nil {
 		return RemoteContainersView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := s.credentialTimeout(45 * time.Second)
 	defer cancel()
 	connection, err := servers.Get(ctx, serverID)
 	if err != nil {
@@ -1847,6 +1929,10 @@ func (s *SystemService) ListRemoteContainers(serverID string) (RemoteContainersV
 	for _, container := range containers {
 		result.Containers = append(result.Containers, toRemoteContainerView(container))
 	}
+	result.BaseServiceCandidates, err = s.dockerBaseServiceCandidates(ctx, connection, containers)
+	if err != nil {
+		result.BaseServiceDiscoveryError = err.Error()
+	}
 	if usedAgent && inventory.PortsError == "" {
 		result.ListeningPorts = inventory.ListeningPorts
 		return result, nil
@@ -1876,7 +1962,7 @@ func (s *SystemService) DeleteServer(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	used, err := store.CountServerBindings(ctx, id)
 	if err != nil {
@@ -1959,7 +2045,7 @@ func (s *SystemService) ClearServerData() (CleanupView, error) {
 	if err != nil {
 		return CleanupView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	deployments, err := s.deploymentStore()
 	if err != nil {
@@ -1979,7 +2065,7 @@ func (s *SystemService) ClearServerData() (CleanupView, error) {
 			credentialErrors++
 		}
 	}
-	for _, ref := range environmentRefs {
+	for _, ref := range append(environmentRefs, cleared.ServiceCredentialRefs...) {
 		if err := deployment.DeleteEnvironmentSecret(ctx, ref); err != nil {
 			credentialErrors++
 		}
@@ -1994,7 +2080,7 @@ func (s *SystemService) ClearServerData() (CleanupView, error) {
 	}
 	detail := "服务器本地数据已全部清除"
 	if credentialErrors > 0 {
-		detail = fmt.Sprintf("服务器数据已清除，但有 %d 个系统钥匙串凭据未能删除", credentialErrors)
+		detail = fmt.Sprintf("服务器数据已清除，但有 %d 个凭据未能删除", credentialErrors)
 	}
 	cacheItems, cacheErr := clearDirectoryContents(paths.CacheDir)
 	if cacheErr != nil {
@@ -2037,7 +2123,7 @@ func (s *SystemService) DeleteRegistry(id string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	connection, err := registries.Get(ctx, id)
 	if err != nil {
@@ -2151,6 +2237,7 @@ func (s *SystemService) close() error {
 
 	s.mu.Lock()
 	s.db = nil
+	s.credentials = nil
 	s.runtimeLock = nil
 	s.store = nil
 	s.registries = nil
@@ -2243,6 +2330,16 @@ func (s *SystemService) CancelJob(id string) error {
 	return runner.Cancel(ctx, id)
 }
 
+func (s *SystemService) credentialContext(ctx context.Context) context.Context {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return credentialstore.WithStore(ctx, s.credentials)
+}
+
+func (s *SystemService) credentialTimeout(timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(s.credentialContext(context.Background()), timeout)
+}
+
 func (s *SystemService) readyState() (*job.Store, appPaths.AppPaths, int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -2302,7 +2399,7 @@ func (s *SystemService) databaseConnectionContext(id string, timeout time.Durati
 	if err != nil {
 		return nil, databasebrowser.Connection{}, "", nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := s.credentialTimeout(timeout)
 	connection, err := store.Get(ctx, id)
 	if err != nil {
 		cancel()
@@ -2317,7 +2414,11 @@ func (s *SystemService) databaseConnectionContext(id string, timeout time.Durati
 }
 
 func toDatabaseConnection(input DatabaseConnectionInput, credentialRef string) databasebrowser.NewConnection {
-	return databasebrowser.NewConnection{Environment: input.Environment, Name: input.Name, Driver: databasebrowser.Driver(input.Driver), Host: input.Host, Port: input.Port, DatabaseName: input.DatabaseName, Username: input.Username, SSLMode: input.SSLMode, CredentialRef: credentialRef}
+	managedID := ""
+	if input.ManagedInstanceID != nil {
+		managedID = strings.TrimSpace(*input.ManagedInstanceID)
+	}
+	return databasebrowser.NewConnection{Source: input.Source, ManagedInstanceID: managedID, Environment: input.Environment, Name: input.Name, Driver: databasebrowser.Driver(input.Driver), Host: input.Host, Port: input.Port, DatabaseName: input.DatabaseName, Username: input.Username, SSLMode: input.SSLMode, CredentialRef: credentialRef}
 }
 
 func toDatabaseConnectionView(value databasebrowser.Connection) DatabaseConnectionView {
@@ -2325,7 +2426,7 @@ func toDatabaseConnectionView(value databasebrowser.Connection) DatabaseConnecti
 	if value.LastConnected != nil {
 		lastConnected = value.LastConnected.UTC().Format(time.RFC3339Nano)
 	}
-	return DatabaseConnectionView{Environment: value.Environment, ID: value.ID, Name: value.Name, Driver: string(value.Driver), Host: value.Host, Port: value.Port, DatabaseName: value.DatabaseName, Username: value.Username, SSLMode: value.SSLMode, CredentialConfigured: value.CredentialRef != "", CreatedAt: value.CreatedAt.UTC().Format(time.RFC3339Nano), UpdatedAt: value.UpdatedAt.UTC().Format(time.RFC3339Nano), LastConnectedAt: lastConnected, LastError: value.LastError}
+	return DatabaseConnectionView{Source: value.Source, ManagedInstanceID: value.ManagedInstanceID, Environment: value.Environment, ID: value.ID, Name: value.Name, Driver: string(value.Driver), Host: value.Host, Port: value.Port, DatabaseName: value.DatabaseName, Username: value.Username, SSLMode: value.SSLMode, CredentialConfigured: value.CredentialRef != "", CreatedAt: value.CreatedAt.UTC().Format(time.RFC3339Nano), UpdatedAt: value.UpdatedAt.UTC().Format(time.RFC3339Nano), LastConnectedAt: lastConnected, LastError: value.LastError}
 }
 
 func toDatabaseColumnViews(values []databasebrowser.Column) []DatabaseColumnView {
@@ -2393,7 +2494,7 @@ func (s *SystemService) registryTestHandler(ctx context.Context, task job.Job, r
 		password, _ = registry.LoadPassword(ctx, connection.CredentialRef)
 	}
 	result := probeRegistryForPublishing(ctx, connection, password)
-	updateContext, updateCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	updateContext, updateCancel := s.credentialTimeout(3 * time.Second)
 	defer updateCancel()
 	updated, updateErr := registries.UpdateProbe(updateContext, connection.ID, result.Status, result.Detail)
 	if updateErr != nil {
@@ -2432,7 +2533,7 @@ func (s *SystemService) serverProbeHandler(ctx context.Context, task job.Job, re
 	s.emitServerView(toServerView(checking))
 	reporter.Progress(45, "Connecting over SSH")
 	result := server.NewRemote().Probe(ctx, connection)
-	updateContext, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	updateContext, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	updated, err := servers.UpdateProbe(updateContext, connection.ID, result.Status, result.Detail)
 	if err != nil {
@@ -2719,7 +2820,7 @@ func deploymentViewFor(ctx context.Context, projects *project.Store, servers *se
 		return DeploymentView{}, err
 	}
 	return DeploymentView{
-		Environment: target.Environment, DatabaseConnectionID: target.DatabaseConnectionID,
+		Environment: target.Environment, DatabaseConnectionID: target.DatabaseConnectionID, ComposeRuntimePath: target.ComposeRuntimePath,
 		BuildMode:    string(target.BuildMode),
 		WorkloadKind: target.WorkloadKind, WorkloadName: target.WorkloadName,
 		ID: target.ID, ProjectID: workspaceProject.ID, ProjectName: workspaceProject.Name,
@@ -2739,7 +2840,7 @@ func toDeploymentReleaseView(value deployment.Release) DeploymentReleaseView {
 		finishedAt = value.FinishedAt.Format(time.RFC3339)
 	}
 	return DeploymentReleaseView{
-		ImageTag:  value.ImageTag,
+		ImageTag: value.ImageTag, PromotedFromID: value.PromotedFromID,
 		BuildMode: string(value.BuildMode), SourceCommit: value.SourceCommit,
 		DeliveryRef: value.DeliveryRef, DeliveryCommit: value.DeliveryCommit,
 		DeliveryDigest: value.DeliveryDigest, RemoteJobID: value.RemoteJobID,

@@ -97,21 +97,12 @@ func (s *Server) releaseBuildSecretsHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	secrets := map[string]string{}
 	if len(secretIDs) > 0 {
-		var rawConfig string
-		if err := s.db.QueryRowContext(r.Context(), `SELECT configuration FROM shared_vault WHERE id=1`).Scan(&rawConfig); err != nil {
-			http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		var config sharedworkspace.VaultConfig
-		if json.Unmarshal([]byte(rawConfig), &config) != nil {
-			http.Error(w, "vault invalid", http.StatusServiceUnavailable)
-			return
-		}
-		key, err := sharedworkspace.VaultKey(config)
+		key, err := s.releaseVaultKey(r.Context())
 		if err != nil {
 			http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		defer clear(key)
 		for name, secretID := range secretIDs {
 			var rawEnvelope string
 			if err := s.db.QueryRowContext(r.Context(), s.query(`SELECT envelope FROM shared_secrets WHERE id=$1`), secretID).Scan(&rawEnvelope); err != nil {

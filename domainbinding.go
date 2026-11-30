@@ -220,13 +220,13 @@ func (s *SystemService) planDomainBinding(ctx context.Context, hostID, mode stri
 }
 
 func (s *SystemService) PlanDomainBinding(hostID string) (DomainBindingPlan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := s.credentialTimeout(45 * time.Second)
 	defer cancel()
 	return s.planDomainBinding(ctx, hostID, "caddy")
 }
 
 func (s *SystemService) PlanExistingNginxBinding(hostID string) (DomainBindingPlan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := s.credentialTimeout(60 * time.Second)
 	defer cancel()
 	return s.planDomainBinding(ctx, hostID, "nginx")
 }
@@ -247,7 +247,7 @@ func (s *SystemService) applyDomainBinding(hostID, expectedUpdatedAt, mode, expe
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	b, err := store.GetBindingForHost(ctx, hostID)
 	if err != nil {
@@ -290,7 +290,7 @@ func (s *SystemService) RemoveDomainBinding(hostID string) (JobView, error) {
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	b, err := store.GetBindingForHost(ctx, hostID)
 	if err != nil {
@@ -368,7 +368,7 @@ func (s *SystemService) domainBindingHandler(ctx context.Context, task job.Job, 
 		if handlerErr == nil {
 			return
 		}
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanupCtx, cancel := s.credentialTimeout(5 * time.Second)
 		defer cancel()
 		status := "draft"
 		if removing {
@@ -493,7 +493,7 @@ func (s *SystemService) domainBindingHandler(ctx context.Context, task job.Job, 
 		}
 	}
 	reporter.Progress(85, "记录入口配置版本")
-	commitCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	commitCtx, cancel := s.credentialTimeout(8 * time.Second)
 	defer cancel()
 	if removing {
 		if err := store.MarkRemoved(commitCtx, p.HostID, target.ServerID, imageRef, hash, len(desired) == 0); err != nil {

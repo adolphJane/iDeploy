@@ -18,6 +18,8 @@ import (
 )
 
 const RuntimePolicyAPIVersion = 3
+const ServiceCatalogAPIVersion = 4
+const ExtendedServiceCatalogAPIVersion = 5
 
 type Client struct {
 	http  *http.Client

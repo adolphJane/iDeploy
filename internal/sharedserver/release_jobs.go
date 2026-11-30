@@ -209,11 +209,13 @@ func (s *Server) releaseSecretHTTP(w http.ResponseWriter, r *http.Request, purpo
 		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	var rawConfig, rawEnvelope string
-	if err := s.db.QueryRowContext(r.Context(), `SELECT configuration FROM shared_vault WHERE id=1`).Scan(&rawConfig); err != nil {
+	var rawEnvelope string
+	key, err := s.releaseVaultKey(r.Context())
+	if err != nil {
 		http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	defer clear(key)
 	secretID := "r.registries:" + registryID + ":credential"
 	if purpose == "git" {
 		var raw []byte
@@ -237,15 +239,9 @@ func (s *Server) releaseSecretHTTP(w http.ResponseWriter, r *http.Request, purpo
 		http.Error(w, "credential unavailable", http.StatusNotFound)
 		return
 	}
-	var config sharedworkspace.VaultConfig
 	var envelope sharedworkspace.Envelope
-	if json.Unmarshal([]byte(rawConfig), &config) != nil || json.Unmarshal([]byte(rawEnvelope), &envelope) != nil {
+	if json.Unmarshal([]byte(rawEnvelope), &envelope) != nil {
 		http.Error(w, "encrypted credential invalid", http.StatusServiceUnavailable)
-		return
-	}
-	key, err := sharedworkspace.VaultKey(config)
-	if err != nil {
-		http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	secret, err := sharedworkspace.DecryptSecret(key, secretID, envelope)

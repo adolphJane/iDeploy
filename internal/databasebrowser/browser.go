@@ -340,12 +340,19 @@ func withReadOnly(ctx context.Context, connection Connection, password string, o
 		return err
 	}
 	defer db.Close()
-	if err := db.PingContext(ctx); err != nil {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		var networkErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkErr) && networkErr.Timeout()) {
+			endpoint := net.JoinHostPort(connection.Host, strconv.Itoa(connection.Port))
+			return fmt.Errorf("从本机连接数据库 %s 超时，请点击「测试连接」检查网络和数据库握手: %w", endpoint, err)
+		}
 		return fmt.Errorf("连接数据库: %w", err)
 	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return err
+		return fmt.Errorf("创建只读会话: %w", err)
 	}
 	defer tx.Rollback()
 	if err := operation(tx); err != nil {
@@ -362,7 +369,11 @@ func openWithReadTimeout(connection Connection, password string, readTimeout tim
 	var driver, dsn string
 	switch connection.Driver {
 	case DriverPostgres:
-		endpoint := (&url.URL{Scheme: "postgres", User: url.UserPassword(connection.Username, password), Host: net.JoinHostPort(connection.Host, strconv.Itoa(connection.Port)), Path: "/" + connection.DatabaseName}).String()
+		databaseName := connection.DatabaseName
+		if databaseName == "" {
+			databaseName = "postgres"
+		}
+		endpoint := (&url.URL{Scheme: "postgres", User: url.UserPassword(connection.Username, password), Host: net.JoinHostPort(connection.Host, strconv.Itoa(connection.Port)), Path: "/" + databaseName}).String()
 		parameters := url.Values{"sslmode": []string{connection.SSLMode}, "connect_timeout": []string{"5"}}
 		dsn = endpoint + "?" + parameters.Encode()
 		driver = "pgx"

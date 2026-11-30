@@ -43,7 +43,7 @@ func (s *SystemService) leaseSharedPublication(ctx context.Context, serverID, re
 			case <-jobCtx.Done():
 				return
 			case <-ticker.C:
-				renewCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+				renewCtx, stop := context.WithTimeout(context.WithoutCancel(jobCtx), 15*time.Second)
 				err := client.AcquireLease(renewCtx, leaseID, requestID)
 				stop()
 				if err != nil {
@@ -56,7 +56,7 @@ func (s *SystemService) leaseSharedPublication(ctx context.Context, serverID, re
 	release := func() {
 		cancel()
 		<-done
-		releaseCtx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		releaseCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer stop()
 		_ = client.ReleaseLease(releaseCtx, leaseID, requestID)
 	}

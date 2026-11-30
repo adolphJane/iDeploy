@@ -24,9 +24,15 @@ const apiVersion = 1
 func main() {
 	tokenFile := flag.String("token-file", "", "path to pairing token")
 	listen := flag.String("listen", "127.0.0.1:41827", "loopback listen address")
-	dockerRoot := flag.String("docker-root", "/var/lib/docker", "Docker data directory")
+	dockerRoot := flag.String("docker-root", "", "override the detected Docker data directory")
 	operationDir := flag.String("operations-dir", "/var/lib/ideploy-agent/operations", "durable operation directory")
 	flag.Parse()
+	dockerRootOverridden := false
+	flag.Visit(func(option *flag.Flag) {
+		if option.Name == "docker-root" {
+			dockerRootOverridden = true
+		}
+	})
 	host, _, err := net.SplitHostPort(*listen)
 	if err != nil || host != "127.0.0.1" && host != "::1" {
 		log.Fatal("agent must listen on loopback")
@@ -62,15 +68,19 @@ func main() {
 	}
 	var sampler agent.Sampler
 	var mu sync.RWMutex
-	mu.Lock()
 	sampler.Sample(*dockerRoot)
-	mu.Unlock()
 	go func() {
+		root := *dockerRoot
+		var lastDiscovery time.Time
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
+		for now := range ticker.C {
+			if !dockerRootOverridden && now.Sub(lastDiscovery) >= time.Minute {
+				root = agent.DiscoverDockerRoot()
+				lastDiscovery = now
+			}
 			mu.Lock()
-			sampler.Sample(*dockerRoot)
+			sampler.Sample(root)
 			mu.Unlock()
 		}
 	}()

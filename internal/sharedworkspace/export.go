@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"ideploy/internal/databasebrowser"
 	"ideploy/internal/deployment"
 )
 
@@ -19,7 +20,7 @@ type Record struct {
 }
 
 // PortableSecret never leaves this process unencrypted. Ref addresses the
-// source device's Keychain; Value is for fields that lived in local SQLite.
+// source device's credential store. Value holds fields read from local SQLite.
 type PortableSecret struct {
 	ID    string `json:"-"`
 	Ref   string `json:"-"`
@@ -41,6 +42,9 @@ type Snapshot struct {
 }
 
 var extraColumns = map[string][]string{
+	"service_instances":                {"credential_ref"},
+	"service_accounts":                 {"credential_ref"},
+	"release_service_configurations":   {"environment_envelope"},
 	"project_sources":                  {"local_path", "credential_ref"},
 	"build_configs":                    {"build_args_json"},
 	"servers":                          {"private_key_path", "credential_ref"},
@@ -94,6 +98,22 @@ func Export(ctx context.Context, db *sql.DB) (Snapshot, error) {
 				if ref := extra["credential_ref"]; ref != "" && ref != "keychain:git-project:"+id {
 					result.Preview.Blockers = append(result.Preview.Blockers, "项目 "+id+" 的 Git 凭据引用无法识别")
 				}
+			}
+			if spec.Table == "managed_database_instances" {
+				if status := data["status"]; status == "deploying" || status == "restoring" {
+					data["status"] = "draft"
+				}
+				result.Secrets = append(result.Secrets,
+					PortableSecret{ID: spec.Kind + ":" + id + ":admin", Ref: databasebrowser.PasswordCredentialRef("instance-" + id)},
+					PortableSecret{ID: spec.Kind + ":" + id + ":app", Ref: databasebrowser.PasswordCredentialRef("instance-" + id + "-app")})
+			}
+			if spec.Table == "release_service_configurations" && extra["environment_envelope"] != "" {
+				value, err := deployment.OpenManifestEnvelope(ctx, extra["environment_envelope"])
+				if err != nil {
+					rows.Close()
+					return Snapshot{}, fmt.Errorf("读取加密服务快照: %w", err)
+				}
+				result.Secrets = append(result.Secrets, PortableSecret{ID: spec.Kind + ":" + id + ":runtime", Value: value})
 			}
 			if spec.Table == "deployment_releases" && extra["manifest_envelope"] != "" {
 				manifest, err := deployment.OpenManifestEnvelope(ctx, extra["manifest_envelope"])

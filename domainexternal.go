@@ -56,7 +56,7 @@ func (s *SystemService) SaveExternalRouteDraft(v domain.ExternalRoute) (domain.E
 }
 
 func (s *SystemService) PlanExternalRoute(hostID string) (ExternalRoutePlan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+	ctx, cancel := s.credentialTimeout(65 * time.Second)
 	defer cancel()
 	store, err := s.domainStore()
 	if err != nil {
@@ -146,7 +146,7 @@ func (s *SystemService) ApplyExternalRoute(hostID, expectedUpdatedAt, expectedHa
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	route, err := store.GetExternalRoute(ctx, hostID)
 	if err != nil {
@@ -173,7 +173,7 @@ func (s *SystemService) RemoveExternalRoute(hostID string) (JobView, error) {
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	route, err := store.GetExternalRoute(ctx, hostID)
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *SystemService) externalRouteHandler(ctx context.Context, task job.Job, 
 	}
 	defer func() {
 		if handlerErr != nil {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cleanup, cancel := s.credentialTimeout(5 * time.Second)
 			defer cancel()
 			fallback := "draft"
 			if removing {
@@ -316,7 +316,7 @@ func (s *SystemService) externalRouteHandler(ctx context.Context, task job.Job, 
 		return err
 	}
 	reporter.Progress(85, "保存入口配置版本")
-	commit, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	commit, cancel := s.credentialTimeout(8 * time.Second)
 	defer cancel()
 	if removing {
 		err = store.MarkExternalRouteRemoved(commit, p.HostID, v.ServerID, hash, "nginx:"+item.Container, len(desired) == 0)

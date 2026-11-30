@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"ideploy/internal/server"
 	"net"
 	"net/http"
@@ -24,7 +23,7 @@ type DomainAccessView struct {
 }
 
 func (s *SystemService) InspectDomainAccess(hostID string) (DomainAccessView, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	store, err := s.domainStore()
 	if err != nil {

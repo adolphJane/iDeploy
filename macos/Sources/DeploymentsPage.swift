@@ -1,6 +1,20 @@
 import SwiftUI
 import AppKit
 
+private struct PromotionRequest: Identifiable {
+    let id = UUID()
+    let projectID: String
+    let candidate: J
+
+    var input: [String: Any] {
+        [
+            "projectId": projectID, "sourceReleaseId": candidate["sourceReleaseId"].string,
+            "productionReleaseId": candidate["productionReleaseId"].string,
+            "configuration": candidate["configuration"].string, "requestId": id.uuidString
+        ]
+    }
+}
+
 private struct DeploymentFormRequest: Identifiable {
     let id = UUID()
     let deployment: J?
@@ -13,6 +27,14 @@ struct DeploymentsPage: View {
     @State private var selectedID: String?
     @State private var runtime = J(nil)
     @State private var releases: [J] = []
+    @State private var historyTargetID: String?
+    @State private var loadedHistoryID: String?
+    @State private var historyLoadID = UUID()
+    @State private var historyError = ""
+    @State private var promotion = J(nil)
+    @State private var promotionLoadID = UUID()
+    @State private var promotionRequest: PromotionRequest?
+    @State private var submittingPromotion = false
     @State private var releaseJobs: [String: J] = [:]
     @State private var jobDetail: J?
     @State private var releaseMonitor: Task<Void, Never>?
@@ -29,8 +51,17 @@ struct DeploymentsPage: View {
     @State private var showingEnvironment = false
     @State private var deleteTarget: J?
     @State private var rollbackTarget: J?
+    @State private var containersExpanded = true
+    @State private var accessExpanded = true
+    @State private var variablesExpanded = true
+    @State private var releasesExpanded = true
 
     private var selected: J? { model.deployments.first { $0.id == selectedID } }
+
+    private var historyTarget: J? {
+        guard let selected else { return nil }
+        return environments(for: selected).first { $0.id == historyTargetID } ?? selected
+    }
 
     private var deploymentRows: [J] {
         var projects = Set<String>()
@@ -49,11 +80,13 @@ struct DeploymentsPage: View {
 
     private func selectDeployment(_ id: String?) {
         guard selectedID != id else { return }
-        releaseMonitor?.cancel()
-        releaseMonitor = nil
-        releaseJobs = [:]
+        let next = model.deployments.first { $0.id == id }
+        if selected?["projectId"].string != next?["projectId"].string ||
+            selected?.deploymentEnvironment == "default" || next?.deploymentEnvironment == "default" {
+            selectHistory(id)
+            promotion = J(nil)
+        }
         runtime = J(nil)
-        releases = []
         environment = J(nil)
         domainBindings = []
         pathRoutes = []
@@ -61,6 +94,61 @@ struct DeploymentsPage: View {
         detailLoadID = UUID()
         loadingDetail = id != nil
         selectedID = id
+    }
+
+    private func selectHistory(_ id: String?) {
+        releaseMonitor?.cancel()
+        releaseMonitor = nil
+        historyTargetID = id
+        loadedHistoryID = nil
+        historyLoadID = UUID()
+        historyError = ""
+        releases = []
+        releaseJobs = [:]
+    }
+
+    private func refreshPromotion(_ projectID: String) {
+        let requestID = UUID()
+        promotionLoadID = requestID
+        Task {
+            do {
+                let next = try await NativeBridge.call("GetDeploymentPromotion", [projectID])
+                guard selected?["projectId"].string == projectID, promotionLoadID == requestID else { return }
+                promotion = next
+            } catch {
+                guard selected?["projectId"].string == projectID, promotionLoadID == requestID else { return }
+                promotion = J(["reason": error.localizedDescription])
+            }
+        }
+    }
+
+    private func submitPromotion(_ request: PromotionRequest) {
+        submittingPromotion = true
+        Task {
+            defer { submittingPromotion = false }
+            let result: J?
+            do {
+                result = try await NativeBridge.call("PromoteDeployment", [request.input])
+            } catch {
+                let receipt = try? await NativeBridge.call("GetControlOperation", [request.id.uuidString])
+                if let receipt, receipt["result"]["ok"].bool {
+                    result = receipt["result"]["data"]
+                } else {
+                    model.error = receipt?["status"].string == "running"
+                        ? "正式发布仍在提交，请查看任务和正式发布记录。"
+                        : error.localizedDescription
+                    result = nil
+                }
+            }
+            guard selected?["projectId"].string == request.projectID else { return }
+            if result != nil {
+                let formalID = request.candidate["productionId"].string
+                if historyTarget?.id != formalID { selectHistory(formalID) }
+                loadReleaseList(formalID)
+                if let selectedID { loadDetail(selectedID) }
+            }
+            refreshPromotion(request.projectID)
+        }
     }
 
     var body: some View {
@@ -150,240 +238,120 @@ struct DeploymentsPage: View {
                             }
                             .pickerStyle(.segmented)
                             .accessibilityLabel("部署环境")
-                            if targets.count == 1 {
-                                let next = deployment.deploymentEnvironment == "test" ? "production" : "test"
-                                Button("添加" + DeploymentEnvironmentLabel.name(next)) {
-                                    formRequest = DeploymentFormRequest(deployment: nil, source: deployment, environment: next)
-                                }
-                                .buttonStyle(DeploySecondaryButtonStyle())
-                            }
                         }
                     }
                     HStack {
-                        Button(deployment.deploymentPublishTitle) { publishTarget = deployment }
-                            .buttonStyle(.borderedProminent)
-                        Button("刷新状态") { loadDetail(deployment.id) }
+                        if deployment.deploymentEnvironment == "default" {
+                            Button("发布新版本") { publishTarget = deployment }
+                                .buttonStyle(.borderedProminent)
+                        } else {
+                            Menu("发布新版本") {
+                                ForEach(environments(for: deployment), id: \.id) { target in
+                                    Button(target.deploymentEnvironmentLabel) { publishTarget = target }
+                                }
+                            }
+                            .menuStyle(.borderedButton)
+                        }
+                        if deployment.deploymentEnvironment != "default", environments(for: deployment).count == 2 {
+                            Button("发布到正式环境") {
+                                promotionRequest = PromotionRequest(projectID: deployment["projectId"].string, candidate: promotion)
+                            }
+                            .buttonStyle(DeploySecondaryButtonStyle())
+                            .disabled(!promotion["enabled"].bool || submittingPromotion)
+                            .help(promotion["reason"].string.isEmpty ? "复用开发环境当前成功版本的镜像" : promotion["reason"].string)
+                        }
+                        Button("刷新状态") {
+                            loadDetail(deployment.id)
+                            if let id = historyTarget?.id { loadReleaseList(id) }
+                            Task {
+                                do { try await model.refreshDeployments() }
+                                catch { model.error = error.localizedDescription }
+                            }
+                        }
                         Menu("运行操作") {
                             Button("启动") { operate(deployment.id, "start") }
                             Button("重启") { operate(deployment.id, "restart") }
                             Button("停止") { operate(deployment.id, "stop") }
                         }
-                        Button("编辑配置") { formRequest = DeploymentFormRequest(deployment: deployment) }
+                        if deployment.deploymentEnvironment == "default" {
+                            Button("编辑配置") { formRequest = DeploymentFormRequest(deployment: deployment) }
+                        } else {
+                            Menu("部署配置") {
+                                ForEach(["test", "production"], id: \.self) { value in
+                                    if let target = environments(for: deployment).first(where: { $0.deploymentEnvironment == value }) {
+                                        Button("编辑" + target.deploymentEnvironmentLabel) {
+                                            formRequest = DeploymentFormRequest(deployment: target, environment: value)
+                                        }
+                                    } else {
+                                        Button("添加" + DeploymentEnvironmentLabel.name(value)) {
+                                            formRequest = DeploymentFormRequest(deployment: nil, source: deployment, environment: value)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Spacer()
                         Button("移除", role: .destructive) { deleteTarget = deployment }
+                    }
+                    if deployment.deploymentEnvironment != "default", environments(for: deployment).count == 2,
+                       !promotion["reason"].string.isEmpty {
+                        Text(promotion["reason"].string)
+                            .font(AppTypography.caption)
+                            .foregroundStyle(DeployStyle.muted)
                     }
                     HStack(spacing: 12) {
                         InfoTile(title: "工作负载", value: deployment["workloadKind"].string == "compose" ? "Compose" : "容器", symbol: "shippingbox")
                         InfoTile(title: "目标服务器", value: deployment["serverName"].string, symbol: "server.rack")
-                        InfoTile(title: "最近成功版本",
-                                 value: loadingDetail && loadedDetailID != deployment.id ? "…" : releases.first { $0["status"].string == "succeeded" }?["version"].string ?? "—",
-                                 symbol: "clock.arrow.circlepath")
+                        if deployment.deploymentEnvironment == "default" {
+                            let version = deployment["latestSuccessfulVersion"].string
+                            InfoTile(title: "最近成功版本", value: version.isEmpty ? "—" : version, symbol: "clock.arrow.circlepath")
+                        }
+                    }
+                    if deployment.deploymentEnvironment != "default" {
+                        DeploymentVersionSummary(targets: environments(for: deployment))
                     }
                     if loadingDetail {
-                        AppLoadingView(title: "正在加载部署状态、环境变量和发布记录…")
+                        AppLoadingView(title: "正在加载部署状态和环境配置…")
                             .padding(18)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .deployCard(fill: DeployStyle.overviewPanel)
                     }
-                    if !runtime["detail"].string.isEmpty {
-                        Text(runtime["detail"].string)
-                            .foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    if !runtime["containers"].array.isEmpty {
-                        SectionHeading("运行中的容器")
-                        ForEach(runtime["containers"].array, id: \.id) { container in
-                            GroupBox {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(container["name"].string).fontWeight(.medium)
-                                        Text(container["image"].string)
-                                            .font(.system(.caption, design: .monospaced))
-                                            .textSelection(.enabled)
-                                        Text(container["status"].string)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    StateBadge(state: container["state"].string)
-                                }.padding(5)
-                            }
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            SectionHeading("域名与访问", "为当前部署配置独立域名或共享域名下的访问路径")
-                            Spacer()
-                            Button("添加访问路径") {
-                                editingPathRoute = nil
-                                showingPathEditor = true
-                            }
-                            .buttonStyle(DeploySecondaryButtonStyle())
-                            Button("管理域名") { model.section = .domains }
-                                .buttonStyle(DeploySecondaryButtonStyle())
-                        }
-                        if !pathRoutes.isEmpty {
-                            Rectangle().fill(DeployStyle.line).frame(height: 1)
-                            ForEach(pathRoutes, id: \.id) { route in
-                                HStack(spacing: 10) {
-                                    Text(route["fqdn"].string + route["pathPrefix"].string)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .textSelection(.enabled)
-                                    Spacer()
-                                    Text(route["status"].string == "active" ? "已应用" : route["status"].string == "draft" ? "草稿" : "处理中")
-                                        .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
-                                    Button("管理路径") {
-                                        editingPathRoute = route
-                                        showingPathEditor = true
-                                    }
-                                    .buttonStyle(DeploySecondaryButtonStyle())
+                    VStack(alignment: .leading, spacing: AppSpacing.sm) {
+                        containersPanel(for: deployment)
+                        accessPanel
+                        let databaseID = deployment["databaseConnectionId"].string
+                        if deployment.deploymentEnvironment != "default" || !databaseID.isEmpty {
+                            let database = model.databases.first { $0.id == databaseID }
+                            HStack {
+                                SectionHeading("数据库", database.map {
+                                    [$0["name"].string, $0["host"].string + ":" + $0["port"].string, $0["databaseName"].string]
+                                        .filter { !$0.isEmpty }.joined(separator: " · ")
+                                } ?? "尚未绑定数据库")
+                                Spacer()
+                                if let database {
+                                    let state = !database["lastError"].string.isEmpty ? "连接异常" :
+                                        database["lastConnectedAt"].string.isEmpty ? "待测试" : "连接已验证"
+                                    Text(state).foregroundStyle(DeployStyle.muted)
                                 }
                             }
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .deployCard(fill: DeployStyle.overviewPanel)
                         }
-                        if domainBindings.isEmpty && pathRoutes.isEmpty {
-                            Text("尚未配置域名访问。可在此添加访问路径，或前往域名页面绑定独立域名。")
-                                .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
+                        if deployment.deploymentEnvironment != "default" {
+                            DeploymentServiceBindingsPanel(deployment: deployment).id(deployment.id)
                         }
-                        if !domainBindings.isEmpty {
-                            ForEach(domainBindings, id: \.hostID) { item in
-                                HStack {
-                                    Text(item["fqdn"].string).font(.system(size: 12, weight: .semibold))
-                                    Spacer()
-                                    Text("容器端口 \(item["containerPort"].int) · \(item["status"].string == "active" ? "入口已应用" : item["status"].string == "draft" ? "草稿" : "处理中")")
-                                        .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
-                                }
-                            }
-                        }
-                    }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .deployCard(fill: DeployStyle.overviewPanel)
-                    let databaseID = deployment["databaseConnectionId"].string
-                    if deployment.deploymentEnvironment != "default" || !databaseID.isEmpty {
-                        let database = model.databases.first { $0.id == databaseID }
-                        HStack {
-                            SectionHeading("数据库", database.map {
-                                [$0["name"].string, $0["host"].string + ":" + $0["port"].string, $0["databaseName"].string]
-                                    .filter { !$0.isEmpty }.joined(separator: " · ")
-                            } ?? "尚未绑定数据库")
-                            Spacer()
-                            if let database {
-                                let state = !database["lastError"].string.isEmpty ? "连接异常" :
-                                    database["lastConnectedAt"].string.isEmpty ? "待测试" : "连接已验证"
-                                Text(state).foregroundStyle(DeployStyle.muted)
-                            }
-                        }
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .deployCard(fill: DeployStyle.overviewPanel)
-                    }
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            SectionHeading("环境变量")
-                            Spacer()
-                            if environment["pendingApply"].bool {
-                                Label("待下次发布生效", systemImage: "exclamationmark.circle")
-                                    .foregroundStyle(.orange)
-                            }
-                            Button("管理变量") { showingEnvironment = true }
-                        }
-                        if loadingDetail && loadedDetailID != deployment.id {
-                            Text("正在读取环境变量…").foregroundStyle(.secondary)
-                        } else if environment["variables"].array.isEmpty {
-                            Text("尚未配置环境变量").foregroundStyle(.secondary)
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(environment["variables"].array, id: \.selfName) { item in
-                                    HStack {
-                                        Text(item["name"].string).font(.system(.body, design: .monospaced))
-                                        Spacer()
-                                        Text(item["kind"].string == "secret" ? "钥匙串秘密" : item["value"].string)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .padding(.vertical, 7)
-                                    if item.selfName != environment["variables"].array.last?.selfName {
-                                        Divider()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(18)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .deployCard(fill: DeployStyle.overviewPanel)
-                    SectionHeading("发布记录")
-                    if loadingDetail && loadedDetailID != deployment.id {
-                        EmptyView()
-                    } else if releases.isEmpty {
-                        HStack(spacing: 13) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 20, weight: .medium))
-                                .foregroundStyle(DeployStyle.green)
-                                .frame(width: 42, height: 42)
-                                .background(DeployStyle.greenSoft, in: RoundedRectangle(cornerRadius: 11))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("还没有发布记录")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(DeployStyle.ink)
-                                Text("发布新版本后可在这里查看结果和回滚。")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(DeployStyle.muted)
-                            }
-                            Spacer(minLength: 12)
-                        }
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .deployCard(fill: DeployStyle.overviewPanel)
-                    } else {
-                        ForEach(releases, id: \.id) { release in
-                            GroupBox {
-                                HStack(alignment: .top, spacing: 12) {
-                                    StateBadge(state: release["status"].string)
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(release["version"].string).fontWeight(.semibold)
-                                        Text(release["imageRef"].string)
-                                            .font(.system(.caption, design: .monospaced))
-                                            .foregroundStyle(.secondary).textSelection(.enabled)
-                                        Text(release["detail"].string)
-                                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                        if !release["jobId"].string.isEmpty &&
-                                            !["succeeded", "failed", "canceled"].contains(release["status"].string) {
-                                            let job = releaseJobs[release["jobId"].string]
-                                            let message = job?["message"].string ?? ""
-                                            HStack(spacing: 8) {
-                                                Text(message.isEmpty ? "正在读取任务进度…" : message)
-                                                    .font(.system(size: 11))
-                                                    .foregroundStyle(DeployStyle.muted)
-                                                    .lineLimit(2)
-                                                Spacer(minLength: 4)
-                                                Text("\(job?["progress"].int ?? 0)%")
-                                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                                    .foregroundStyle(DeployStyle.green)
-                                            }
-                                            ProgressView(value: Double(job?["progress"].int ?? 0), total: 100)
-                                                .tint(DeployStyle.green)
-                                                .accessibilityLabel("发布进度")
-                                        }
-                                    }
-                                    Spacer()
-                                    if let job = releaseJobs[release["jobId"].string] {
-                                        Button("任务详情") { jobDetail = job }
-                                            .buttonStyle(DeploySecondaryButtonStyle())
-                                    }
-                                    if release["status"].string == "succeeded" {
-                                        Button("回滚到此版本") { rollbackTarget = release }
-                                    } else if release["status"].string == "failed" {
-                                        Button("重试") {
-                                            Task {
-                                                await model.perform("RetryRelease", [release.id])
-                                                loadDetail(deployment.id)
-                                            }
-                                        }
-                                    }
-                                }.padding(5)
-                            }
-                        }
+                        environmentPanel(for: deployment)
+                        releasesPanel(for: deployment)
                     }
                 }
                 .task(id: deployment.id) { loadDetail(deployment.id) }
+                .task(id: historyTarget?.id) {
+                    if let id = historyTarget?.id { loadReleaseList(id) }
+                }
+                .task(id: promotionRefreshKey(for: deployment)) {
+                    refreshPromotion(deployment["projectId"].string)
+                }
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "shippingbox")
@@ -417,9 +385,11 @@ struct DeploymentsPage: View {
         }
         .sheet(item: $publishTarget) { target in
             PublishView(deployment: target) { job in
-                guard selectedID == target.id else { return }
+                guard selected?["projectId"].string == target["projectId"].string else { return }
+                if historyTarget?.id != target.id { selectHistory(target.id) }
                 releaseJobs[job.id] = job
                 loadReleaseList(target.id)
+                refreshPromotion(target["projectId"].string)
             }
             .environmentObject(model)
         }
@@ -438,6 +408,7 @@ struct DeploymentsPage: View {
             if let selected {
                 SharedPathEditor(route: editingPathRoute, fixedDeploymentID: selected.id) {
                     loadPathRoutes(selected.id)
+                    refreshPromotion(selected["projectId"].string)
                 }
                 .environmentObject(model)
             }
@@ -456,20 +427,230 @@ struct DeploymentsPage: View {
                 }
             }
         }
+        .alert("确认发布到正式环境？", isPresented: Binding(
+            get: { promotionRequest != nil },
+            set: { if !$0 { promotionRequest = nil } }
+        ), presenting: promotionRequest) { request in
+            Button("发布到正式环境") { submitPromotion(request) }
+            Button("取消", role: .cancel) {}
+        } message: { request in
+            let value = request.candidate
+            Text("版本 \(value["sourceVersion"].string) · \(value["productionServer"].string)\n数据库：\(value["productionDatabase"].string.isEmpty ? "未绑定" : value["productionDatabase"].string)\n访问入口：\(value["productionUrl"].string)")
+        }
         .confirmationDialog("回滚到这个版本？", isPresented: Binding(
             get: { rollbackTarget != nil },
             set: { if !$0 { rollbackTarget = nil } }
         )) {
             Button("开始回滚", role: .destructive) {
-                guard let target = rollbackTarget, let deployment = selected, target["deploymentId"].string == deployment.id else { return }
+                guard let target = rollbackTarget, let deployment = historyTarget, target["deploymentId"].string == deployment.id else { return }
                 Task {
                     await model.perform("RollbackDeployment", [deployment.id, target.id])
                     rollbackTarget = nil
-                    loadDetail(deployment.id)
+                    loadReleaseList(deployment.id)
+                    if let selectedID { loadDetail(selectedID) }
                 }
             }
         } message: {
-            Text("\(selected?.deploymentEnvironmentLabel ?? "部署") · \(selected?["serverName"].string ?? "") · \(rollbackTarget?["version"].string ?? "")。将以所选发布制品重建远程工作负载。")
+            Text("\(historyTarget?.deploymentEnvironmentLabel ?? "部署") · \(historyTarget?["serverName"].string ?? "") · \(rollbackTarget?["version"].string ?? "")。将以所选发布制品重建远程工作负载。")
+        }
+    }
+
+    private func containersPanel(for deployment: J) -> some View {
+        AppDisclosurePanel(title: "运行中的容器", isExpanded: $containersExpanded) {
+            let detail = runtime["detail"].string
+            let containers = runtime["containers"].array
+            if loadingDetail && loadedDetailID != deployment.id {
+                Text("正在读取容器…").foregroundStyle(.secondary)
+            } else {
+                if !detail.isEmpty {
+                    Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if containers.isEmpty && detail.isEmpty {
+                    Text("暂无容器").foregroundStyle(.secondary)
+                }
+                VStack(spacing: 0) {
+                    ForEach(containers, id: \.id) { container in
+                        HStack {
+                            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                                Text(container["name"].string).fontWeight(.medium)
+                                Text(container["image"].string)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(container["status"].string)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            StateBadge(state: container["state"].string)
+                        }
+                        .padding(.vertical, AppSpacing.xs)
+                        if container.id != containers.last?.id { Divider() }
+                    }
+                }
+            }
+        }
+    }
+
+    private var accessPanel: some View {
+        AppDisclosurePanel(title: "域名与访问",
+                           subtitle: "为当前部署配置独立域名或共享域名下的访问路径",
+                           isExpanded: $accessExpanded) {
+            if !pathRoutes.isEmpty {
+                ForEach(pathRoutes, id: \.id) { route in
+                    HStack(spacing: AppSpacing.xs) {
+                        Text(route["fqdn"].string + route["pathPrefix"].string)
+                            .font(AppTypography.headline)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Text(route["status"].string == "active" ? "已应用" : route["status"].string == "draft" ? "草稿" : "处理中")
+                            .font(AppTypography.secondaryBody).foregroundStyle(DeployStyle.muted)
+                        Button("管理路径") {
+                            editingPathRoute = route
+                            showingPathEditor = true
+                        }
+                        .buttonStyle(DeploySecondaryButtonStyle())
+                    }
+                }
+            }
+            if domainBindings.isEmpty && pathRoutes.isEmpty {
+                Text("尚未配置域名访问。可在此添加访问路径，或前往域名页面绑定独立域名。")
+                    .font(AppTypography.secondaryBody).foregroundStyle(DeployStyle.muted)
+            }
+            ForEach(domainBindings, id: \.hostID) { item in
+                HStack {
+                    Text(item["fqdn"].string).font(AppTypography.headline)
+                    Spacer()
+                    Text("容器端口 \(item["containerPort"].int) · \(item["status"].string == "active" ? "入口已应用" : item["status"].string == "draft" ? "草稿" : "处理中")")
+                        .font(AppTypography.secondaryBody).foregroundStyle(DeployStyle.muted)
+                }
+            }
+        } trailing: {
+            Button("添加访问路径") {
+                editingPathRoute = nil
+                showingPathEditor = true
+            }
+            .buttonStyle(DeploySecondaryButtonStyle())
+            Button("管理域名") { model.section = .domains }
+                .buttonStyle(DeploySecondaryButtonStyle())
+        }
+    }
+
+    private func environmentPanel(for deployment: J) -> some View {
+        AppDisclosurePanel(title: "环境变量", isExpanded: $variablesExpanded) {
+            let variables = environment["variables"].array
+            if loadingDetail && loadedDetailID != deployment.id {
+                Text("正在读取环境变量…").foregroundStyle(.secondary)
+            } else if variables.isEmpty {
+                Text("尚未配置环境变量").foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(variables, id: \.selfName) { item in
+                        HStack {
+                            Text(item["name"].string).font(.system(.body, design: .monospaced))
+                            Spacer()
+                            Text(item["kind"].string == "secret" ? "加密保存" : item["value"].string)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, AppSpacing.xs)
+                        if item.selfName != variables.last?.selfName { Divider() }
+                    }
+                }
+            }
+        } trailing: {
+            if environment["pendingApply"].bool {
+                Label("待下次发布生效", systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.orange)
+            }
+            Button("管理变量") { showingEnvironment = true }
+        }
+    }
+
+    private func releasesPanel(for deployment: J) -> some View {
+        AppDisclosurePanel(title: "发布记录", isExpanded: $releasesExpanded) {
+            let targets = environments(for: deployment)
+            if deployment.deploymentEnvironment != "default", targets.count > 1 {
+                Picker("发布记录环境", selection: Binding(
+                    get: { historyTarget?.id ?? deployment.id },
+                    set: { selectHistory($0) }
+                )) {
+                    ForEach(targets, id: \.id) { target in
+                        Text(target.deploymentEnvironmentLabel).tag(target.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .accessibilityLabel("发布记录环境")
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if !historyError.isEmpty {
+                Text(historyError).foregroundStyle(DeployStyle.muted)
+            } else if loadedHistoryID != historyTarget?.id {
+                AppLoadingView(title: "正在读取发布记录…")
+            } else if releases.isEmpty {
+                Text("还没有发布记录").foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(releases, id: \.id) { release in
+                        releaseRow(release)
+                            .padding(.vertical, AppSpacing.xs)
+                        if release.id != releases.last?.id { Divider() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func releaseRow(_ release: J) -> some View {
+        HStack(alignment: .top, spacing: AppSpacing.sm) {
+            StateBadge(state: release["status"].string)
+            VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                Text(release["version"].string).fontWeight(.semibold)
+                if !release["promotedFromId"].string.isEmpty {
+                    Text("来自开发环境").font(AppTypography.caption).foregroundStyle(DeployStyle.muted)
+                }
+                Text(release["imageRef"].string)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(release["detail"].string)
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !release["jobId"].string.isEmpty &&
+                    !["succeeded", "failed", "canceled"].contains(release["status"].string) {
+                    let job = releaseJobs[release["jobId"].string]
+                    let message = job?["message"].string ?? ""
+                    HStack(spacing: AppSpacing.xs) {
+                        Text(message.isEmpty ? "正在读取任务进度…" : message)
+                            .font(AppTypography.secondaryBody)
+                            .foregroundStyle(DeployStyle.muted)
+                            .lineLimit(2)
+                        Spacer(minLength: AppSpacing.xxs)
+                        Text("\(job?["progress"].int ?? 0)%")
+                            .font(AppTypography.monospaced.weight(.semibold))
+                            .foregroundStyle(DeployStyle.green)
+                    }
+                    ProgressView(value: Double(job?["progress"].int ?? 0), total: 100)
+                        .tint(DeployStyle.green)
+                        .accessibilityLabel("发布进度")
+                }
+            }
+            Spacer()
+            if let job = releaseJobs[release["jobId"].string] {
+                Button("任务详情") { jobDetail = job }
+                    .buttonStyle(DeploySecondaryButtonStyle())
+            }
+            if release["status"].string == "succeeded" {
+                Button("回滚到此版本") { rollbackTarget = release }
+            } else if ["failed", "canceled"].contains(release["status"].string),
+                      release["promotedFromId"].string.isEmpty || release["artifactPinned"].bool {
+                Button("重试") {
+                    Task {
+                        await model.perform("RetryRelease", [release.id])
+                        loadReleaseList(release["deploymentId"].string)
+                    }
+                }
+            }
         }
     }
 
@@ -480,19 +661,17 @@ struct DeploymentsPage: View {
         loadingDetail = true
         Task {
             let nextRuntime = await model.perform("InspectDeploymentRuntime", [id], refreshAfter: false) ?? J(nil)
-            let nextReleases = (await model.perform("ListDeploymentReleases", [id], refreshAfter: false) ?? J(nil)).array
             let nextEnvironment = await model.perform("ListDeploymentEnvironment", [id], refreshAfter: false) ?? J(nil)
             let nextDomainBindings = (await model.perform("ListDeploymentDomains", [id], refreshAfter: false) ?? J(nil)).array
             let nextPathRoutes = (try? await NativeBridge.call("ListSharedPathRoutes").array) ?? []
             guard selectedID == id, detailLoadID == requestID else { return }
             runtime = nextRuntime
-            releases = nextReleases
             environment = nextEnvironment
             domainBindings = nextDomainBindings
             pathRoutes = nextPathRoutes.filter { $0["deploymentId"].string == id }
             loadedDetailID = id
             loadingDetail = false
-            monitorReleaseJobs(id)
+            if let selected { refreshPromotion(selected["projectId"].string) }
         }
     }
 
@@ -504,10 +683,21 @@ struct DeploymentsPage: View {
     }
 
     private func loadReleaseList(_ id: String) {
+        guard historyTarget?.id == id else { return }
+        let requestID = UUID()
+        historyLoadID = requestID
         Task {
-            guard let result = try? await NativeBridge.call("ListDeploymentReleases", [id]), selectedID == id else { return }
-            releases = result.array
-            monitorReleaseJobs(id)
+            do {
+                let result = try await NativeBridge.call("ListDeploymentReleases", [id])
+                guard historyTarget?.id == id, historyLoadID == requestID else { return }
+                releases = result.array
+                loadedHistoryID = id
+                historyError = ""
+                monitorReleaseJobs(id)
+            } catch {
+                guard historyTarget?.id == id, historyLoadID == requestID else { return }
+                historyError = error.localizedDescription
+            }
         }
     }
 
@@ -515,23 +705,35 @@ struct DeploymentsPage: View {
         releaseMonitor?.cancel()
         let active = releases.filter { !["succeeded", "failed", "canceled"].contains($0["status"].string) && !$0["jobId"].string.isEmpty }
         guard !active.isEmpty else { return }
+        let requestID = historyLoadID
         releaseMonitor = Task {
-            while !Task.isCancelled && selectedID == id {
+            while !Task.isCancelled && historyLoadID == requestID && historyTarget?.id == id {
                 let activeReleases = releases.filter { !["succeeded", "failed", "canceled"].contains($0["status"].string) && !$0["jobId"].string.isEmpty }
-                if activeReleases.isEmpty { break }
+                if activeReleases.isEmpty {
+                    if let selected { refreshPromotion(selected["projectId"].string) }
+                    try? await model.refreshDeployments()
+                    break
+                }
                 for release in activeReleases {
                     if Task.isCancelled { break }
                     let jobID = release["jobId"].string
-                    if let job = try? await NativeBridge.call("GetJob", [jobID]), selectedID == id {
+                    if let job = try? await NativeBridge.call("GetJob", [jobID]), !Task.isCancelled, historyLoadID == requestID {
                         releaseJobs[jobID] = job
                     }
                 }
-                if let latest = try? await NativeBridge.call("ListDeploymentReleases", [id]), selectedID == id {
+                if let latest = try? await NativeBridge.call("ListDeploymentReleases", [id]), !Task.isCancelled, historyLoadID == requestID {
                     releases = latest.array
                 }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+    }
+
+    private func promotionRefreshKey(for deployment: J) -> String {
+        let targets = environments(for: deployment).map {
+            [$0.id, $0["updatedAt"].string, $0["latestSuccessfulVersion"].string].joined(separator: ":")
+        }
+        return ([deployment["projectId"].string] + targets).joined(separator: ",")
     }
 
     private func operate(_ id: String, _ action: String) {
@@ -542,6 +744,51 @@ struct DeploymentsPage: View {
         }
     }
 }
+
+private struct DeploymentVersionSummary: View {
+    let targets: [J]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.xs) {
+            Label("最近成功版本", systemImage: "clock.arrow.circlepath")
+                .font(AppTypography.headline)
+                .foregroundStyle(DeployStyle.ink)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(targets, id: \.id) { target in
+                let version = target["latestSuccessfulVersion"].string
+                HStack(alignment: .firstTextBaseline, spacing: AppSpacing.md) {
+                    Text(target.deploymentEnvironmentLabel)
+                        .font(AppTypography.secondaryBody)
+                        .foregroundStyle(DeployStyle.muted)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(version.isEmpty ? "尚无成功版本" : version)
+                        .font(version.isEmpty ? AppTypography.secondaryBody : AppTypography.headline.monospaced())
+                        .foregroundStyle(version.isEmpty ? DeployStyle.muted : DeployStyle.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(AppSpacing.md)
+        .deployCard(fill: DeployStyle.overviewPanel)
+    }
+}
+
+#if DEBUG
+private struct DeploymentVersionSummaryPreview: PreviewProvider {
+    static var previews: some View {
+        DeploymentVersionSummary(targets: [
+            J(["id": "dev", "environment": "test", "latestSuccessfulVersion": "2.10.0-rc.1"]),
+            J(["id": "formal", "environment": "production", "latestSuccessfulVersion": "2.9.1"])
+        ])
+        .padding(AppSpacing.md)
+        .frame(width: 420)
+        .background(DeployStyle.canvas)
+    }
+}
+#endif
 
 private extension J {
     var selfName: String { self["name"].string }
@@ -564,6 +811,7 @@ struct DeploymentFormView: View {
     @State private var ports: String
     @State private var restartPolicy: String
     @State private var buildMode: String
+    @State private var composeRuntimePath: String
 
     init(deployment: J?, source: J? = nil, requestedEnvironment: String? = nil,
          onCreated: @escaping (String) -> Void = { _ in }) {
@@ -580,13 +828,26 @@ struct DeploymentFormView: View {
         _ports = State(initialValue: deployment?["containerPorts"].array.map(\.string).joined(separator: ", ") ?? "")
         _restartPolicy = State(initialValue: (deployment ?? source)?["restartPolicy"].string ?? "unless-stopped")
         _buildMode = State(initialValue: (deployment ?? source)?["buildMode"].string ?? "local")
+        _composeRuntimePath = State(initialValue: deployment?["composeRuntimePath"].string ?? "")
     }
 
     private var availableServers: [J] {
-        let occupied = Set(model.deployments.filter {
+        let otherTargets = model.deployments.filter {
             $0["projectId"].string == projectID && $0.id != deployment?.id
+        }
+        let occupied = Set(otherTargets.map { $0["serverId"].string })
+        let otherEnvironmentServers = Set(otherTargets.filter {
+            $0.deploymentEnvironment != "default" && $0.deploymentEnvironment != deploymentEnvironment
         }.map { $0["serverId"].string })
-        return model.servers.filter { !occupied.contains($0.id) }
+        let occupiedEndpoints = Set(model.servers.filter { otherEnvironmentServers.contains($0.id) }.map(serverEndpoint))
+        return model.servers.filter {
+            !occupied.contains($0.id) && (deploymentEnvironment == "default" || !occupiedEndpoints.contains(serverEndpoint($0)))
+        }
+    }
+
+    private func serverEndpoint(_ server: J) -> String {
+        let host = server["host"].string.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return "\(host):\(server["port"].int)"
     }
 
     var body: some View {
@@ -601,7 +862,7 @@ struct DeploymentFormView: View {
                     Text(deployment != nil ? "编辑部署配置" : requestedEnvironment.map { "添加" + DeploymentEnvironmentLabel.name($0) } ?? "添加部署")
                         .font(.system(size: 21, weight: .bold))
                         .foregroundStyle(DeployStyle.ink)
-                    Text("选择项目和服务器，配置要运行的工作负载。")
+                    Text("为项目的每个部署环境指定目标服务器和工作负载。")
                         .font(.system(size: 12))
                         .foregroundStyle(DeployStyle.muted)
                 }
@@ -629,24 +890,49 @@ struct DeploymentFormView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             VStack(alignment: .leading, spacing: 7) {
-                                Text("服务器").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                                Picker("服务器", selection: $serverID) {
-                                    Text("选择服务器").tag("")
-                                    ForEach(availableServers, id: \.id) { server in
-                                        Text(server["name"].string).tag(server.id)
+                                Text("部署环境").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
+                                Picker("部署环境", selection: $deploymentEnvironment) {
+                                    ForEach(DeploymentEnvironmentLabel.values, id: \.self) { value in
+                                        Text(DeploymentEnvironmentLabel.name(value)).tag(value)
                                     }
                                 }
                                 .labelsHidden()
-                                .disabled(deployment != nil)
+                                .disabled(requestedEnvironment != nil)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
-                        Picker("部署环境", selection: $deploymentEnvironment) {
-                            ForEach(DeploymentEnvironmentLabel.values, id: \.self) { value in
-                                Text(DeploymentEnvironmentLabel.name(value)).tag(value)
+                        VStack(alignment: .leading, spacing: AppSpacing.xxs) {
+                            Picker("目标服务器", selection: $serverID) {
+                                if deployment == nil {
+                                    Text(availableServers.isEmpty ? "没有可用服务器" : "选择服务器").tag("")
+                                    ForEach(availableServers, id: \.id) { server in
+                                        Text(server["name"].string).tag(server.id)
+                                    }
+                                } else if let deployment {
+                                    Text(deployment["serverName"].string).tag(deployment["serverId"].string)
+                                }
+                            }
+                            .disabled(deployment != nil || availableServers.isEmpty)
+                            if deployment != nil {
+                                Text(availableServers.contains(where: { $0.id == serverID })
+                                     ? "此部署已绑定服务器。要在另一台服务器上运行，请添加部署目标。"
+                                     : "该服务器已用于项目的另一个环境，请选择其他环境。")
+                                    .font(AppTypography.caption)
+                                    .foregroundStyle(DeployStyle.muted)
+                            } else if availableServers.isEmpty {
+                                HStack(spacing: AppSpacing.xs) {
+                                    Text(model.servers.isEmpty ? "请先添加服务器。" : "同一项目的不同部署目标需要使用不同的服务器。")
+                                        .font(AppTypography.caption)
+                                        .foregroundStyle(DeployStyle.muted)
+                                    Spacer()
+                                    Button("管理服务器") {
+                                        dismiss()
+                                        model.section = .servers
+                                    }
+                                    .buttonStyle(DeploySecondaryButtonStyle())
+                                }
                             }
                         }
-                        .disabled(requestedEnvironment != nil)
                         Picker("关联数据库", selection: $databaseID) {
                             Text("未绑定").tag("")
                             ForEach(model.databases.filter { $0.deploymentEnvironment == deploymentEnvironment }, id: \.id) { database in
@@ -685,6 +971,15 @@ struct DeploymentFormView: View {
                                     .foregroundStyle(DeployStyle.ink)
                                 TextField(workloadKind == "compose" ? "输入项目名称" : "输入容器名称", text: $workloadName)
                                     .textFieldStyle(.roundedBorder)
+                            }
+                        }
+                        if workloadKind == "compose" {
+                            TextField("Compose 运行文件（项目内相对路径）", text: $composeRuntimePath)
+                                .textFieldStyle(.roundedBorder)
+                            if deploymentEnvironment == "production" {
+                                Text("从开发环境发布到正式环境时，使用此文件的运行配置。")
+                                    .font(AppTypography.caption)
+                                    .foregroundStyle(DeployStyle.muted)
                             }
                         }
                         if workloadKind == "container" {
@@ -736,7 +1031,8 @@ struct DeploymentFormView: View {
                             "workloadName": workloadName,
                             "containerPorts": ports.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) },
                             "restartPolicy": restartPolicy, "buildMode": buildMode,
-                            "environment": deploymentEnvironment, "databaseConnectionId": databaseID
+                            "environment": deploymentEnvironment, "databaseConnectionId": databaseID,
+                            "composeRuntimePath": composeRuntimePath
                         ]
                         let result = await model.perform(deployment == nil ? "CreateDeployment" : "ConfigureDeployment",
                                                          deployment == nil ? [input] : [deployment!.id, input])
@@ -759,7 +1055,10 @@ struct DeploymentFormView: View {
         .onChange(of: projectID) { _ in
             if !availableServers.contains(where: { $0.id == serverID }) { serverID = "" }
         }
-        .onChange(of: deploymentEnvironment) { _ in databaseID = "" }
+        .onChange(of: deploymentEnvironment) { _ in
+            databaseID = ""
+            if deployment == nil && !availableServers.contains(where: { $0.id == serverID }) { serverID = "" }
+        }
         .environment(\.colorScheme, .light)
     }
 }
@@ -981,9 +1280,9 @@ struct PublishView: View {
             .padding(.vertical, 16)
             .background(DeployStyle.overviewPanel)
         }
-        .alert("确认发布到线上环境？", isPresented: $confirmingProduction) {
+        .alert("确认发布到正式环境？", isPresented: $confirmingProduction) {
             Button("取消", role: .cancel) {}
-            Button("发布到线上环境") { publish() }
+            Button("发布到正式环境") { publish() }
         } message: {
             Text("\(deployment.deploymentDisplayName) · \(deployment.deploymentLocation) · \(trimmedVersion)\nhttps://\(ingressFQDN)/\(publishPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")))")
         }
@@ -1153,8 +1452,13 @@ struct EnvironmentEditorView: View {
     @FocusState private var nameFocused: Bool
     @FocusState private var valueFocused: Bool
 
-    private var composeBuildOnly: Bool { deployment["workloadKind"].string == "compose" && deployment["buildMode"].string == "remote" }
-    private var supportsVariables: Bool { deployment["workloadKind"].string == "container" || composeBuildOnly }
+    private var composeBuildOnly: Bool {
+        deployment["workloadKind"].string == "compose" &&
+            deployment["composeRuntimePath"].string.isEmpty && deployment["buildMode"].string == "remote"
+    }
+    private var supportsVariables: Bool {
+        deployment["workloadKind"].string == "container" || !deployment["composeRuntimePath"].string.isEmpty || composeBuildOnly
+    }
     private var current: J? { variables.first { $0["name"].string == editingName } }
     private var filteredVariables: [J] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1193,7 +1497,7 @@ struct EnvironmentEditorView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if !supportsVariables {
-                        Label("当前部署类型不能配置环境变量；远端 Compose 可配置 BuildKit 构建秘密。", systemImage: "info.circle")
+                        Label("为 Compose 配置运行文件后，即可管理运行变量。", systemImage: "info.circle")
                             .font(.system(size: 12))
                             .foregroundStyle(DeployStyle.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1220,7 +1524,7 @@ struct EnvironmentEditorView: View {
                             }
                             .foregroundStyle(DeployStyle.muted)
                         } else if variables.isEmpty {
-                            Text("尚未配置环境变量。可在下方添加普通值或保存在钥匙串中的秘密值。")
+                            Text("尚未配置环境变量。可在下方添加普通值或加密保存的秘密值。")
                                 .foregroundStyle(DeployStyle.muted)
                         } else if filteredVariables.isEmpty {
                             Text("没有匹配的变量")
@@ -1332,11 +1636,13 @@ struct EnvironmentEditorView: View {
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(DeployStyle.ink)
                             if kind == "secret" {
-                                SecureField(editingName == nil ? "输入秘密值" : "留空则保留当前秘密值", text: $value)
-                                    .textFieldStyle(.roundedBorder)
-                                    .focused($valueFocused)
+                                AppCredentialField(editingName == nil ? "输入秘密值" : "留空则保留当前秘密值",
+                                                   text: $value,
+                                                   saved: current?["kind"].string == "secret"
+                                                       ? SavedCredential("environment", deployment.id, editingName ?? "") : nil,
+                                                   focus: $valueFocused)
                                     .disabled(saving)
-                                Text(current?["kind"].string == "secret" ? "留空会保留现有钥匙串凭据；输入新值会替换它。" : "秘密值将存入 macOS 钥匙串，不会在列表中显示。")
+                                Text(current?["kind"].string == "secret" ? "留空会保留已保存的秘密值。" : "秘密值加密保存。")
                                     .foregroundStyle(DeployStyle.muted)
                             } else {
                                 TextField("输入变量值，可留空", text: $value)
@@ -1347,7 +1653,7 @@ struct EnvironmentEditorView: View {
                                     .foregroundStyle(DeployStyle.muted)
                             }
                             if current?["kind"].string == "secret" && kind == "plain" {
-                                Text("保存后会移除原来的钥匙串凭据。")
+                                Text("保存后会移除原来的秘密值。")
                                     .foregroundStyle(.orange)
                             }
                         }

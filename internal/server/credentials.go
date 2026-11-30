@@ -3,10 +3,9 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os/exec"
-	"runtime"
 	"strings"
+
+	"ideploy/internal/credentialstore"
 )
 
 const (
@@ -54,55 +53,33 @@ func credentialLocation(ref string) (service, account string, ok bool) {
 	return "", "", false
 }
 
-func SavePassword(ctx context.Context, ref, password string) error {
-	if ref == "" || password == "" {
+func SavePassword(ctx context.Context, ref, value string) error {
+	service, account, ok := credentialLocation(ref)
+	if !ok || value == "" {
 		return errors.New("SSH 密码不能为空")
 	}
-	if runtime.GOOS != "darwin" {
-		return errors.New("当前平台暂不支持系统钥匙串密码存储")
-	}
-	service, account, ok := credentialLocation(ref)
-	if !ok {
-		return errors.New("SSH 密码凭据引用无效")
-	}
-	command := exec.CommandContext(ctx, "security", "add-generic-password", "-a", account, "-s", service, "-w", password, "-U")
-	if output, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("保存 SSH 密码到系统钥匙串: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
+	return credentialstore.Save(ctx, credentialstore.Location{Ref: ref, Service: service, Account: account}, value)
 }
 
 func LoadPassword(ctx context.Context, ref string) (string, error) {
-	if ref == "" || runtime.GOOS != "darwin" {
-		return "", ErrCredentialUnavailable
-	}
 	service, account, ok := credentialLocation(ref)
 	if !ok {
 		return "", ErrCredentialUnavailable
 	}
-	command := exec.CommandContext(ctx, "security", "find-generic-password", "-a", account, "-s", service, "-w")
-	output, err := command.Output()
-	if err != nil {
+	value, err := credentialstore.Load(ctx, credentialstore.Location{Ref: ref, Service: service, Account: account})
+	if errors.Is(err, credentialstore.ErrUnavailable) {
 		return "", ErrCredentialUnavailable
 	}
-	password := strings.TrimSuffix(string(output), "\n")
-	if password == "" {
-		return "", ErrCredentialUnavailable
-	}
-	return password, nil
+	return value, err
 }
 
 func DeletePassword(ctx context.Context, ref string) error {
-	if ref == "" || runtime.GOOS != "darwin" {
-		return nil
-	}
 	service, account, ok := credentialLocation(ref)
-	if !ok {
+	if ref != "" && !ok {
 		return ErrCredentialUnavailable
 	}
-	command := exec.CommandContext(ctx, "security", "delete-generic-password", "-a", account, "-s", service)
-	if output, err := command.CombinedOutput(); err != nil && !strings.Contains(string(output), "could not be found") {
-		return fmt.Errorf("从系统钥匙串删除 SSH 密码: %w: %s", err, strings.TrimSpace(string(output)))
+	if !ok {
+		return nil
 	}
-	return nil
+	return credentialstore.Delete(ctx, credentialstore.Location{Ref: ref, Service: service, Account: account})
 }

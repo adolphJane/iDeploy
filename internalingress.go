@@ -32,7 +32,7 @@ type InternalIngressInspection struct {
 }
 
 func (s *SystemService) InspectInternalIngress(fqdn string) (InternalIngressInspection, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+	ctx, cancel := s.credentialTimeout(65 * time.Second)
 	defer cancel()
 	return s.inspectInternalIngress(ctx, fqdn)
 }
@@ -136,7 +136,7 @@ func (s *SystemService) RepairInternalIngress(fqdn string) (domain.InternalIngre
 	if err != nil {
 		return domain.InternalIngress{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.credentialTimeout(10 * time.Second)
 	defer cancel()
 	entry, err := store.GetInternalIngress(ctx, inspection.FQDN)
 	if err != nil {
@@ -207,7 +207,7 @@ func (s *SystemService) SaveInternalIngressDraft(input domain.InternalIngress) (
 
 func (s *SystemService) PlanInternalIngress(fqdn string) (InternalIngressPlan, error) {
 	plan := InternalIngressPlan{FQDN: strings.ToLower(strings.TrimSpace(fqdn))}
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+	ctx, cancel := s.credentialTimeout(65 * time.Second)
 	defer cancel()
 	store, err := s.domainStore()
 	if err != nil {
@@ -299,7 +299,7 @@ func (s *SystemService) DeployInternalIngress(fqdn, expectedHash string) (JobVie
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	entry, err := store.GetInternalIngress(ctx, plan.FQDN)
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *SystemService) internalIngressDeployHandler(ctx context.Context, task j
 	}
 	defer func() {
 		if handlerErr != nil {
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cleanup, cancel := s.credentialTimeout(5 * time.Second)
 			defer cancel()
 			_ = store.SetInternalIngressFailure(cleanup, request.FQDN, task.ID, handlerErr.Error())
 		}
@@ -399,7 +399,7 @@ func (s *SystemService) internalIngressDeployHandler(ctx context.Context, task j
 	committed := false
 	defer func() {
 		if !committed {
-			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			cleanupCtx, cancel := s.credentialTimeout(30 * time.Second)
 			defer cancel()
 			_ = remote.RollbackContainerReplacementWithAgent(cleanupCtx, connection, entry.ServerID, task.ID, replacement)
 		}

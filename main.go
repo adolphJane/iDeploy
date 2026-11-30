@@ -51,6 +51,16 @@ func runNativeBackend() {
 		}
 	}
 	defer service.close()
+	migrationContext, cancelMigration := context.WithCancel(ctx)
+	migrationDone := make(chan struct{})
+	go func() {
+		defer close(migrationDone)
+		service.migrateLegacyCredentials(migrationContext)
+	}()
+	defer func() {
+		cancelMigration()
+		<-migrationDone
+	}()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {

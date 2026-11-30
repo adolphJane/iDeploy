@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
+	"ideploy/internal/baseservice"
 	"ideploy/internal/sharedworkspace"
 )
 
@@ -120,7 +122,7 @@ func (s *SystemService) PushSharedWorkspace() error {
 }
 
 func (s *SystemService) pushSharedWorkspace(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(s.credentialContext(parent), 2*time.Minute)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "shared" {
@@ -147,16 +149,45 @@ func (s *SystemService) pushSharedWorkspace(parent context.Context) error {
 	if err != nil {
 		return err
 	}
+	catalogVersion := sharedworkspace.ExtendedServiceCatalogAPIVersion
+	if slices.ContainsFunc(resources, func(resource sharedworkspace.ResourceMutation) bool {
+		return isServiceCatalogKind(resource.Kind)
+	}) {
+		info, err := client.Workspace(ctx)
+		if err != nil {
+			return err
+		}
+		catalogVersion = info.APIVersion
+	}
+	// Keep registrations and their dependent records in the local diff until
+	// the shared server can accept them.
+	omitted := extendedCatalogRecords(snapshot.Records, catalogVersion)
+	unsupported := func(kind, id string) bool {
+		return catalogVersion < sharedworkspace.ServiceCatalogAPIVersion && isServiceCatalogKind(kind) || omitted[kind+":"+id]
+	}
+	resources = slices.DeleteFunc(resources, func(resource sharedworkspace.ResourceMutation) bool {
+		return unsupported(resource.Kind, resource.ID)
+	})
+	unsupportedSecret := func(id string) bool {
+		kind, rest, _ := strings.Cut(id, ":")
+		resourceID, _, _ := strings.Cut(rest, ":")
+		return unsupported(kind, resourceID)
+	}
 	remoteSecrets, err := client.Secrets(ctx)
 	if err != nil {
 		return err
 	}
 	remote := map[string]sharedworkspace.RemoteSecret{}
 	for _, item := range remoteSecrets {
-		remote[item.ID] = item
+		if !unsupportedSecret(item.ID) {
+			remote[item.ID] = item
+		}
 	}
 	secrets := []sharedworkspace.SecretMutation{}
 	for _, item := range snapshot.Secrets {
+		if unsupportedSecret(item.ID) {
+			continue
+		}
 		value := item.Value
 		if item.Ref != "" {
 			value, err = loadPortableSecret(ctx, item.Ref)
@@ -217,6 +248,44 @@ func (s *SystemService) pushSharedWorkspace(parent context.Context) error {
 	return s.retrySharedBatch(ctx, client, batch)
 }
 
+func isServiceCatalogKind(kind string) bool {
+	switch kind {
+	case "r.service_instances", "r.service_nodes", "r.service_accounts", "r.service_bindings", "r.service_release_configurations":
+		return true
+	default:
+		return false
+	}
+}
+
+func extendedCatalogRecords(records []sharedworkspace.Record, version int) map[string]bool {
+	if version < sharedworkspace.ServiceCatalogAPIVersion || version >= sharedworkspace.ExtendedServiceCatalogAPIVersion {
+		return nil
+	}
+	omitted := map[string]bool{}
+	for _, record := range records {
+		if record.Kind == "r.service_instances" {
+			var instance struct {
+				Kind string `json:"kind"`
+			}
+			if json.Unmarshal(record.Data, &instance) == nil && baseservice.RegistrationOnly(instance.Kind) {
+				omitted[record.Kind+":"+record.ID] = true
+			}
+		}
+	}
+	for _, record := range records {
+		switch record.Kind {
+		case "r.service_nodes", "r.service_accounts", "r.service_bindings":
+			var link struct {
+				InstanceID string `json:"instance_id"`
+			}
+			if json.Unmarshal(record.Data, &link) == nil && omitted["r.service_instances:"+link.InstanceID] {
+				omitted[record.Kind+":"+record.ID] = true
+			}
+		}
+	}
+	return omitted
+}
+
 func (s *SystemService) ReconcileSharedWorkspace() (SharedWorkspaceStatus, error) {
 	s.sharedWriteMu.Lock()
 	defer s.sharedWriteMu.Unlock()
@@ -272,7 +341,7 @@ func (s *SystemService) retrySharedBatch(ctx context.Context, client *sharedwork
 }
 
 func (s *SystemService) RetryPendingSharedChanges() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := s.credentialTimeout(2 * time.Minute)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil || status.Mode != "shared" {
@@ -339,7 +408,7 @@ func (s *SystemService) hasUnpushedSharedChanges(ctx context.Context) (bool, err
 }
 
 func (s *SystemService) pruneRedundantSharedConflicts() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := s.credentialTimeout(20 * time.Second)
 	defer cancel()
 	status, err := s.GetSharedWorkspaceStatus()
 	if err != nil {
@@ -355,7 +424,11 @@ func (s *SystemService) pruneRedundantSharedConflicts() error {
 		return err
 	}
 	defer rows.Close()
-	var redundant []string
+	type conflict struct {
+		id    string
+		batch pendingSharedBatch
+	}
+	var conflicts []conflict
 	for rows.Next() {
 		var id, payload string
 		if err := rows.Scan(&id, &payload); err != nil {
@@ -368,6 +441,15 @@ func (s *SystemService) pruneRedundantSharedConflicts() error {
 		if len(batch.Secrets) != 0 || len(batch.Resources) == 0 {
 			continue
 		}
+		conflicts = append(conflicts, conflict{id: id, batch: batch})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	var redundant []string
+	for _, conflict := range conflicts {
+		batch := conflict.batch
 		for _, item := range batch.Resources {
 			if _, ok := remoteByKind[item.Kind]; !ok {
 				resources, err := client.Resources(ctx, item.Kind)
@@ -385,13 +467,9 @@ func (s *SystemService) pruneRedundantSharedConflicts() error {
 			return err
 		}
 		if same {
-			redundant = append(redundant, id)
+			redundant = append(redundant, conflict.id)
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
 	for _, id := range redundant {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM shared_pending_batches WHERE id=? AND status='conflict'`, id); err != nil {
 			return err
@@ -525,7 +603,7 @@ func (s *SystemService) ResolveSharedConflict(requestID, choice string) error {
 	if choice != "remote" && choice != "local" {
 		return errors.New("冲突处理方式无效")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := s.credentialTimeout(2 * time.Minute)
 	defer cancel()
 	var payload string
 	if err := s.db.QueryRowContext(ctx, `SELECT payload FROM shared_pending_batches WHERE id=? AND status='conflict'`, requestID).Scan(&payload); err != nil {

@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
+
+	"ideploy/internal/credentialstore"
 )
 
 const service = "com.ideploy.project.git"
@@ -22,41 +22,46 @@ type Credential struct {
 func Ref(projectID string) string { return prefix + projectID }
 
 func Save(ctx context.Context, ref string, value Credential) error {
-	if runtime.GOOS != "darwin" || !strings.HasPrefix(ref, prefix) || value.Username == "" || value.Token == "" || strings.ContainsAny(value.Username, "\r\n") {
+	where := location(ref)
+	if where.Account == "" || value.Username == "" || value.Token == "" || strings.ContainsAny(value.Username, "\r\n") {
 		return errors.New("Git 凭据无效")
 	}
-	encoded, err := json.Marshal(value)
+	encoded, err := Encode(value)
 	if err != nil {
 		return err
 	}
-	command := exec.CommandContext(ctx, "security", "add-generic-password", "-a", strings.TrimPrefix(ref, prefix), "-s", service, "-w", string(encoded), "-U")
-	if err := command.Run(); err != nil {
-		return errors.New("保存 Git 凭据到系统钥匙串失败")
-	}
-	return nil
+	return credentialstore.Save(ctx, where, encoded)
 }
 
 func Load(ctx context.Context, ref string) (Credential, error) {
-	if runtime.GOOS != "darwin" || !strings.HasPrefix(ref, prefix) {
+	where := location(ref)
+	if where.Account == "" {
 		return Credential{}, errors.New("Git 凭据不可用")
 	}
-	output, err := exec.CommandContext(ctx, "security", "find-generic-password", "-a", strings.TrimPrefix(ref, prefix), "-s", service, "-w").Output()
+	value, err := credentialstore.Load(ctx, where)
+	if errors.Is(err, credentialstore.ErrUnavailable) {
+		return Credential{}, errors.New("Git 凭据不可用")
+	}
 	if err != nil {
-		return Credential{}, errors.New("Git 凭据不可用")
+		return Credential{}, err
 	}
-	var value Credential
-	if json.Unmarshal(output, &value) != nil || value.Username == "" || value.Token == "" {
-		return Credential{}, errors.New("Git 凭据无效")
-	}
-	return value, nil
+	return Decode(value)
 }
 
 func Delete(ctx context.Context, ref string) error {
-	if runtime.GOOS != "darwin" || !strings.HasPrefix(ref, prefix) {
+	where := location(ref)
+	if where.Account == "" {
 		return nil
 	}
-	_ = exec.CommandContext(ctx, "security", "delete-generic-password", "-a", strings.TrimPrefix(ref, prefix), "-s", service).Run()
-	return nil
+	return credentialstore.Delete(ctx, where)
+}
+
+func location(ref string) credentialstore.Location {
+	account, ok := strings.CutPrefix(ref, prefix)
+	if !ok {
+		return credentialstore.Location{}
+	}
+	return credentialstore.Location{Ref: ref, Service: service, Account: account}
 }
 
 // Environment passes credentials to Git's askpass hook only for the lifetime

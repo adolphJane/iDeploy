@@ -97,7 +97,7 @@ type SharedPathAccess struct {
 }
 
 func (s *SystemService) InspectSharedPathAccess(id string) (SharedPathAccess, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
 	store, err := s.domainStore()
 	if err != nil {
@@ -244,7 +244,7 @@ func appendInternalGatewayRoutes(ctx context.Context, store *domain.Store, serve
 }
 
 func (s *SystemService) PlanSharedPathRoute(id string) (SharedPathPlan, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+	ctx, cancel := s.credentialTimeout(65 * time.Second)
 	defer cancel()
 	store, err := s.domainStore()
 	if err != nil {
@@ -339,7 +339,7 @@ func (s *SystemService) ApplySharedPathRoute(id, updatedAt, hash string) (JobVie
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	v, err := store.GetPathRoute(ctx, id)
 	if err != nil {
@@ -374,7 +374,7 @@ func (s *SystemService) RemoveSharedPathRoute(id string) (JobView, error) {
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	v, err := store.GetPathRoute(ctx, id)
 	if err != nil {
@@ -443,7 +443,7 @@ func (s *SystemService) sharedPathHandler(ctx context.Context, task job.Job, rep
 			if removing {
 				fallback = "active"
 			}
-			cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			cleanup, cancel := s.credentialTimeout(5 * time.Second)
 			defer cancel()
 			_ = store.SetPathRouteFailure(cleanup, p.ID, task.ID, fallback, handlerErr.Error())
 		}
@@ -515,7 +515,7 @@ func (s *SystemService) sharedPathHandler(ctx context.Context, task job.Job, rep
 		return err
 	}
 	reporter.Progress(85, "保存入口状态")
-	commit, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	commit, cancel := s.credentialTimeout(8 * time.Second)
 	defer cancel()
 	if removing {
 		err = store.MarkPathRouteRemoved(commit, p.ID, target.ServerID, task.ID, hash, "nginx:"+item.Container, len(desired) == 0)

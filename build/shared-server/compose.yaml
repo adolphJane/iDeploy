@@ -27,15 +27,19 @@ services:
     environment:
       IDEPLOY_DATABASE_URL_FILE: /run/secrets/database_url
       IDEPLOY_SERVER_TOKEN_FILE: /run/secrets/server_token
+      IDEPLOY_SERVER_VAULT_KEY_FILE: /var/lib/ideploy/vault/key
       IDEPLOY_SERVER_LISTEN: 0.0.0.0:8765
     secrets:
       - database_url
       - server_token
     ports:
       - "127.0.0.1:8765:8765"
+    volumes:
+      - workspace_vault:/var/lib/ideploy/vault
 
 volumes:
   workspace_db:
+  workspace_vault:
 
 secrets:
   postgres_password:

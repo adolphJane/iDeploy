@@ -10,7 +10,7 @@ iDeploy 是面向 macOS 的单用户 Docker 交付与远程运维桌面应用。
 - 单容器发布使用项目 Dockerfile 和目标镜像，运行端口与重启策略保存在部署配置中；端口可只填写外部端口，发布时会根据 Dockerfile 的 `EXPOSE` 自动补全内部端口；
 - Compose 发布要求 `image` 使用 `${IMAGE_TAG}`，发布时保存 Compose 快照以保证历史版本可重放；
 - Harbor / OCI 用户名保存在 SQLite，密码或 Token 保存在 macOS Keychain；
-- 部署页支持同一项目的测试和线上环境。两套环境分别选服务器、访问入口、数据库和发布版本。
+- 部署页支持同一项目的开发和正式环境。两套环境分别选服务器、访问入口、数据库和发布版本。
 - “数据库”页可使用独立的只读 PostgreSQL、MySQL / MariaDB 账号查看远程 Schema、表、字段、索引和受限分页数据；连接密码仅保存在 macOS Keychain；
 - 镜像仓库登录通过标准输入完成，不把密码写入任务参数或命令行；
 - 可配置 iDeploy 专用 BuildKit Builder，将 Docker Hub、GHCR 等基础镜像统一映射到 Harbor Proxy Cache；MCP 发布自动继承全局代理策略；
@@ -18,13 +18,39 @@ iDeploy 是面向 macOS 的单用户 Docker 交付与远程运维桌面应用。
 - 单容器在服务端按 Digest 拉取和校验，再以本地版本 Tag 启动，兼顾确定性发布与可读的 `docker ps` 镜像名称；
 - 发布与回滚由服务器级互斥任务执行，完成后核对 Docker 运行状态和容器健康检查。
 
-## 测试与线上环境
+## 开发与正式环境
 
-在「部署」页编辑已有部署，选择测试或线上环境并保存，再用「添加测试环境」或「添加线上环境」创建另一目标。已有发布记录随原部署保留。共享工作区应先升级 iDeploy 客户端和共享服务，再配置双环境。
+在「部署」页编辑已有部署，将默认环境归入开发或正式环境。随后在「部署配置」中添加另一环境，使用另一台服务器。已有发布记录随原部署保留。使用「发布新版本」菜单选择发布目标，使用「发布记录」旁的环境菜单查看两套独立历史。共享工作区应先升级 iDeploy 客户端和共享服务。
 
-在「数据库」页给连接指定环境，然后在应用部署表单绑定同环境连接。发布预检从应用服务器检查数据库 TCP 端口。绑定后的单容器获得 `IDEPLOY_DATABASE_HOST`、`IDEPLOY_DATABASE_PORT` 和 `IDEPLOY_DATABASE_NAME`，应用账号和密码通过该部署的环境变量配置。Compose 项目在自己的配置中填写数据库连接参数。
+在「数据库」页给连接指定环境，然后在应用部署表单绑定同环境连接。发布预检从应用服务器检查数据库 TCP 端口。绑定后的单容器获得 `IDEPLOY_DATABASE_HOST`、`IDEPLOY_DATABASE_PORT` 和 `IDEPLOY_DATABASE_NAME`，应用账号和密码通过该部署的环境变量配置。Compose 若配置了运行文件，可以在其中引用相同的变量。应用凭据通过各环境的秘密环境变量保存。
+
+### 将开发版本发布到正式环境
+
+开发环境有已验证的成功版本，且版本高于正式环境时，可以从部署详情点击「发布到正式环境」。正式环境首发同样可用。正式服务器必须配置就绪的应用入口。在正式部署的「域名与访问」添加路径并保存草稿即可准备首发，两套环境可以使用不同域名，应用路径须一致。旧镜像如果在构建时写入了路径，沿用这一约束可保证静态资源和路由正常。
+
+发布沿用开发版本的镜像 Digest 和版本号，独立记录正式环境的发布与回滚。正式 Compose 部署需在「部署配置」填写项目内的运行文件相对路径，例如 `deploy/compose.production.yml`。运行文件声明与制品一一对应的服务及镜像仓库，端口、网络、挂载和环境变量使用正式配置。绑定挂载填目标服务器上的绝对路径，项目自己的数据库账号使用环境变量中的钥匙串秘密。运行文件须自包含，引用 Compose configs 或 secrets 时使用正式服务器上的外部资源。模板示例：
+
+```yaml
+services:
+  api:
+    image: registry.example.com/team/api:${IMAGE_TAG}
+    ports: ["127.0.0.1:18080:8080"]
+    environment:
+      DB_HOST: ${IDEPLOY_DATABASE_HOST:?请选择正式数据库}
+      DB_PASSWORD: ${APP_DB_PASSWORD:?请配置正式环境应用密码}
+```
 
 从数据库列表上方进入「管理数据库实例」，可以在各自的服务器部署 PostgreSQL 17 或 MySQL 8.4。实例使用私网监听地址和 Docker 持久卷，初始化时创建业务库及独立应用账号。实例配置与备份目录由发起操作的桌面管理，逻辑备份保存到该服务器用户目录下的 `.ideploy/databases/<实例 ID>/backups/`。恢复目标为同服务器、同环境、同引擎版本和同库名的新实例，还需使用相同的应用账号。应用回滚与数据库恢复分别提交。支撑引擎初始化和挂载的官方说明见 [PostgreSQL 镜像说明](https://hub.docker.com/_/postgres) 与 [MySQL 镜像说明](https://hub.docker.com/_/mysql)。
+
+## 基础服务
+
+在主侧栏的「基础服务」选择「从模板部署」，可创建 PostgreSQL、MySQL、Redis、单节点 Kafka 或 Nacos。也可登记已有 Redis、Kafka 和 Nacos，Kafka 支持填写多个 Broker。服务器详情显示本机承载的服务，提供 Docker Engine 与 Compose 检测及安装入口。服务的安装、连接检测和重启由后台任务执行。基础服务拉取复用构建代理规则，代理地址保留模板固定 Digest。
+
+- **数据库**在实例就绪后使用「添加浏览连接」，在数据库页显示「自部署」并可返回实例详情。手工连接可标注来源。Nacos 使用同环境的专用 PostgreSQL 空库，数据库账号需能创建表。
+- **从容器登记**在「服务器 → Docker 与基础服务 → 从容器添加」选择正在运行的 Redis、Kafka、Nacos、PostgreSQL 或 ZooKeeper 容器。登记表单预填容器名称、服务器和能识别的发布地址，确认部署环境后保存。登记记录也会出现在「基础服务」。PostgreSQL 实例详情可添加自部署数据库连接。ZooKeeper 可保存无需认证的连接，或登记已有 Digest 凭据，客户端端口检测支持填写 CA 证书的 TLS 连接。共享工作区同步这两类登记需要支持 API v5 的共享服务。
+- **应用账号**先在服务详情添加。自建设施通过「应用配置」创建账号及授权，再在「部署 → 关联服务」选择同环境实例和账号。自建 Kafka 使用 TLS 与 SCRAM-SHA-512，可填写逗号分隔的 Topic 和消费组，组名后可加 `*` 表示前缀匹配。
+- **运行配置**默认为 `REDIS_HOST`、`KAFKA_BOOTSTRAP_SERVERS`、`NACOS_SERVER_ADDR` 等变量，并可修改前缀或逐项映射。Compose 需在各环境的运行文件中通过 `${KAFKA_BOOTSTRAP_SERVERS}` 等占位符映射至实际容器。Kafka 客户端可使用 `KAFKA_SASL_JAAS_CONFIG` 和 Base64 编码的 `KAFKA_CA_PEM_BASE64` 配置认证与信任链。Dante Cloud 的 Nacos 配置可将 Binder 地址映射到 `KAFKA_BOOTSTRAP_SERVERS`，将 Nacos 地址和 Namespace 映射到该项目的 `ALIBABA_*` 变量。为 Dante Cloud 启用的 Topic 配置应用 ACL 后，在 Binder 中关闭自动建 Topic 和自动增加分区。
+- **共享工作区**在共享服务和客户端升级后同步实例、节点、账号与绑定。配置数据使用现有工作区同步，账号和运行快照通过加密凭据通道同步。正式晋级使用正式环境的服务快照，历史回滚按对应发布的服务配置检查依赖。
 
 ## Dockerfile 智能生成
 

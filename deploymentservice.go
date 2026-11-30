@@ -81,7 +81,7 @@ func (s *SystemService) ConfigureDeployment(id string, input DeploymentInput) er
 		input.BuildMode = string(current.BuildMode)
 	}
 	return store.Configure(ctx, id, deployment.Input{
-		Environment: input.Environment, DatabaseConnectionID: input.DatabaseConnectionID,
+		Environment: input.Environment, DatabaseConnectionID: input.DatabaseConnectionID, ComposeRuntimePath: input.ComposeRuntimePath,
 		BuildMode:    deployment.BuildMode(input.BuildMode),
 		WorkloadKind: input.WorkloadKind, WorkloadName: input.WorkloadName,
 		ContainerPorts: input.ContainerPorts, RestartPolicy: input.RestartPolicy,
@@ -121,7 +121,7 @@ func (s *SystemService) DetectDeploymentVersion(deploymentID string) (Deployment
 	if err != nil {
 		return DeploymentVersionSuggestionView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := s.credentialTimeout(4 * time.Second)
 	defer cancel()
 	target, err := deployments.Get(ctx, strings.TrimSpace(deploymentID))
 	if err != nil {
@@ -186,7 +186,7 @@ func (s *SystemService) publishDeployment(input DeploymentReleaseInput, retrySou
 	if !releaseVersionPattern.MatchString(input.Version) {
 		return JobView{}, errors.New("版本只能包含字母、数字、点、短横线和下划线")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 125*time.Second)
+	ctx, cancel := s.credentialTimeout(125 * time.Second)
 	defer cancel()
 	target, err := store.Get(ctx, input.DeploymentID)
 	if err != nil {
@@ -409,7 +409,7 @@ func (s *SystemService) RetryRelease(releaseID string) (JobView, error) {
 	if runner == nil {
 		return JobView{}, errors.New("job runner is not ready")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := s.credentialTimeout(25 * time.Second)
 	defer cancel()
 	source, err := store.GetRelease(ctx, strings.TrimSpace(releaseID))
 	if err != nil {
@@ -426,6 +426,12 @@ func (s *SystemService) RetryRelease(releaseID string) (JobView, error) {
 		if err != nil {
 			return JobView{}, err
 		}
+	}
+	if source.PromotedFromID != "" && source.ImageRef == "" {
+		return JobView{}, errors.New("该正式发布未保存制品，请从部署页重新发布开发版本")
+	}
+	if strings.HasPrefix(source.ImageRef, "compose:") && source.Manifest == "" {
+		return JobView{}, errors.New("此版本的镜像已推送，但缺少可部署的 Compose 快照，请修正运行配置后使用新版本发布")
 	}
 	if source.ImageRef == "" && source.Manifest == "" {
 		paths, err := s.domainStore()
@@ -456,7 +462,7 @@ func (s *SystemService) RetryRelease(releaseID string) (JobView, error) {
 	if err != nil {
 		return JobView{}, err
 	}
-	probeContext, probeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	probeContext, probeCancel := s.credentialTimeout(15 * time.Second)
 	host, err = s.verifyDeploymentServer(probeContext, host)
 	probeCancel()
 	if err != nil {
@@ -482,7 +488,7 @@ func (s *SystemService) RetryRelease(releaseID string) (JobView, error) {
 	}
 	release, err := store.CreateRelease(ctx, deployment.ReleaseInput{
 		DeploymentID: source.DeploymentID, RegistryID: source.RegistryID, Action: "deploy", Version: source.Version,
-		ImageRef: source.ImageRef, Manifest: source.Manifest, RollbackToID: source.ID, AllowResume: true, BuildMode: source.BuildMode,
+		ImageRef: source.ImageRef, Manifest: source.Manifest, RollbackToID: source.ID, AllowResume: true, BuildMode: source.BuildMode, PromotedFromID: source.PromotedFromID,
 	})
 	if err != nil {
 		return JobView{}, err
@@ -511,7 +517,7 @@ func (s *SystemService) verifyDeploymentServer(ctx context.Context, connection s
 	if err != nil {
 		return connection, err
 	}
-	updateContext, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	updateContext, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	updated, err := servers.UpdateProbe(updateContext, connection.ID, result.Status, result.Detail)
 	if err != nil {
@@ -538,7 +544,7 @@ func (s *SystemService) RollbackDeployment(deploymentID, sourceReleaseID string)
 	if runner == nil {
 		return JobView{}, errors.New("job runner is not ready")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := s.credentialTimeout(4 * time.Second)
 	defer cancel()
 	target, err := store.Get(ctx, deploymentID)
 	if err != nil {
@@ -556,7 +562,7 @@ func (s *SystemService) RollbackDeployment(deploymentID, sourceReleaseID string)
 	}
 	release, err := store.CreateRelease(ctx, deployment.ReleaseInput{
 		DeploymentID: deploymentID, RegistryID: source.RegistryID, Action: "rollback", Version: source.Version,
-		ImageRef: source.ImageRef, Manifest: source.Manifest, RollbackToID: source.ID,
+		ImageRef: source.ImageRef, Manifest: source.Manifest, RollbackToID: source.ID, PromotedFromID: source.PromotedFromID,
 	})
 	if err != nil {
 		return JobView{}, err
@@ -583,7 +589,7 @@ func (s *SystemService) OperateDeployment(id, action string) (JobView, error) {
 	if err != nil {
 		return JobView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := s.credentialTimeout(3 * time.Second)
 	defer cancel()
 	target, err := store.Get(ctx, id)
 	if err != nil {
@@ -663,7 +669,7 @@ func (s *SystemService) deploymentOperationHandler(ctx context.Context, task job
 		}
 	}
 	// Reconcile even after cancellation; interrupted SSH is not proof of rollback.
-	verify, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	verify, cancel := s.credentialTimeout(15 * time.Second)
 	defer cancel()
 	observed, err := remote.ListContainers(verify, host)
 	if err != nil {
@@ -695,6 +701,16 @@ func (s *SystemService) recreateDeploymentContainer(ctx context.Context, store *
 		return err
 	}
 	target = currentTarget
+	serviceConfiguration, err := s.resolveServiceBindings(ctx, target)
+	if err != nil {
+		return err
+	}
+	if err := mergeServiceVariables(environment, serviceConfiguration.Variables); err != nil {
+		return err
+	}
+	if err := s.probeServiceConfiguration(ctx, target, host, serviceConfiguration); err != nil {
+		return err
+	}
 	policy, err := store.RuntimePolicy(ctx, target.ID)
 	if err != nil {
 		return err
@@ -757,6 +773,12 @@ verify:
 						break verify
 					}
 				}
+				if len(serviceConfiguration.Checks) > 0 {
+					if err := verifyServiceNetworks(ctx, serviceConfiguration, target, host, ""); err != nil {
+						lastDetail = err.Error()
+						break verify
+					}
+				}
 				if err := remote.CommitContainerReplacementWithAgent(ctx, host, target.ServerID, jobID, replacement); err != nil {
 					return fmt.Errorf("新容器已运行，但清理旧容器失败: %w", err)
 				}
@@ -783,7 +805,7 @@ verify:
 			break
 		}
 	}
-	restoreContext, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	restoreContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 75*time.Second)
 	defer cancel()
 	if restoreErr := remote.RollbackContainerReplacementWithAgent(restoreContext, host, target.ServerID, jobID, replacement); restoreErr != nil {
 		return errors.Join(fmt.Errorf("重建后健康检查失败: %s", lastDetail), fmt.Errorf("恢复上一容器失败: %w", restoreErr))

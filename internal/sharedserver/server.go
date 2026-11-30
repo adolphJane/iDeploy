@@ -2,6 +2,7 @@ package sharedserver
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
@@ -17,11 +18,12 @@ import (
 	"ideploy/internal/sharedworkspace"
 )
 
-const APIVersion = sharedworkspace.RuntimePolicyAPIVersion
+const APIVersion = sharedworkspace.ExtendedServiceCatalogAPIVersion
 
 type Server struct {
 	db              *sql.DB
 	driver          string
+	vaultWrapKey    []byte
 	tokenHash       [32]byte
 	workerTokenHash [32]byte
 	workerEnabled   bool
@@ -40,12 +42,23 @@ func Open(ctx context.Context, dsn, token string) (*Server, error) {
 	return OpenWithDriver(ctx, "postgres", dsn, token)
 }
 
-func OpenWithDriver(ctx context.Context, driver, dsn, token string) (*Server, error) {
+func OpenWithDriver(ctx context.Context, driver, dsn, token string, options ...VaultOptions) (*Server, error) {
 	if strings.TrimSpace(dsn) == "" || len(token) < 32 {
 		return nil, errors.New("database URL and an access token of at least 32 characters are required")
 	}
 	if driver != "postgres" && driver != "mysql" {
 		return nil, errors.New("unsupported shared database driver")
+	}
+	vault := VaultOptions{}
+	if len(options) != 0 {
+		vault = options[0]
+	} else {
+		mac := hmac.New(sha256.New, []byte(token))
+		_, _ = mac.Write([]byte("ideploy:shared-vault-wrap:v1"))
+		vault.WrapKey = mac.Sum(nil)
+	}
+	if len(vault.WrapKey) != 32 {
+		return nil, errors.New("vault wrapping key must be 32 bytes")
 	}
 	goDriver := "pgx"
 	if driver == "mysql" {
@@ -116,7 +129,15 @@ func OpenWithDriver(ctx context.Context, driver, dsn, token string) (*Server, er
 		db.Close()
 		return nil, err
 	}
-	return &Server{db: db, driver: driver, tokenHash: sha256.Sum256([]byte(token))}, nil
+	s := &Server{
+		db: db, driver: driver, tokenHash: sha256.Sum256([]byte(token)),
+		vaultWrapKey: append([]byte(nil), vault.WrapKey...),
+	}
+	if err := s.prepareVault(ctx, !vault.DeferLegacyMigration); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func validateMySQLDSN(dsn string) error {

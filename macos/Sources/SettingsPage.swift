@@ -159,7 +159,7 @@ struct SettingsPage: View {
                 }
             }
         } message: {
-            Text("这会删除本机保存的服务器、应用和数据库实例配置、相关任务与钥匙串凭据，无法撤销。")
+            Text("这会删除本机保存的服务器、应用和自部署基础服务配置、相关任务与凭据，无法撤销。")
         }
     }
 
@@ -285,11 +285,12 @@ struct SettingsPage: View {
             card("Dockerfile 智能生成", "管理 DeepSeek 服务凭据", symbol: "sparkles") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("DeepSeek API Key").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                    Text(ai["deepSeekConfigured"].bool ? "已保存在 macOS 钥匙串" : "尚未配置")
+                    Text(ai["deepSeekConfigured"].bool ? "已加密保存" : "尚未配置")
                         .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
                 }
                 HStack(spacing: 10) {
-                    SecureField("输入新的 API Key", text: $apiKey).textFieldStyle(.roundedBorder)
+                    AppCredentialField("输入新的 API Key", text: $apiKey,
+                                       saved: ai["deepSeekConfigured"].bool ? SavedCredential("deepseek") : nil)
                     Button("保存") { saveKey(apiKey) }
                         .buttonStyle(DeployPrimaryButtonStyle()).disabled(apiKey.isEmpty || savingKey)
                     if ai["deepSeekConfigured"].bool {
@@ -854,7 +855,7 @@ struct SettingsPage: View {
             if await model.perform("SaveDeepSeekAPIKey", [value], refreshAfter: false) != nil {
                 apiKey = ""
                 ai = await model.perform("GetAISettings", refreshAfter: false) ?? ai
-                aiMessage = value.isEmpty ? "API Key 已清除" : "API Key 已保存到钥匙串"
+                aiMessage = value.isEmpty ? "API Key 已清除" : "API Key 已加密保存"
             }
         }
     }

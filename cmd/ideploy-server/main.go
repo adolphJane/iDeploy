@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 )
 
 func main() {
+	protectVault := len(os.Args) == 2 && os.Args[1] == "protect-vault"
 	tokenFile := os.Getenv("IDEPLOY_SERVER_TOKEN_FILE")
 	if tokenFile == "" {
 		log.Fatal("IDEPLOY_SERVER_TOKEN_FILE is required")
@@ -34,13 +36,27 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	keyFile := os.Getenv("IDEPLOY_SERVER_VAULT_KEY_FILE")
+	if keyFile == "" {
+		keyFile = filepath.Join(filepath.Dir(tokenFile), "vault_key")
+	}
+	vaultKey, err := loadVaultWrapKey(keyFile)
+	if err != nil {
+		log.Fatalf("cannot open server vault key file: %v", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server, err := sharedserver.OpenWithDriver(ctx, driver, dsn, strings.TrimSpace(string(token)))
+	server, err := sharedserver.OpenWithDriver(ctx, driver, dsn, strings.TrimSpace(string(token)), sharedserver.VaultOptions{
+		WrapKey: vaultKey, DeferLegacyMigration: !protectVault && os.Getenv("IDEPLOY_SERVER_DEFER_VAULT_MIGRATION") == "1",
+	})
+	clear(vaultKey)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer server.Close()
+	if protectVault {
+		return
+	}
 	if workerTokenFile := os.Getenv("IDEPLOY_WORKER_TOKEN_FILE"); workerTokenFile != "" {
 		workerToken, readErr := os.ReadFile(workerTokenFile)
 		if readErr != nil {

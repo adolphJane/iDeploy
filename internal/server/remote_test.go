@@ -212,3 +212,19 @@ func contains(value, part string) bool {
 	}
 	return false
 }
+
+func TestDockerEnvironmentDistinguishesMissingEngineFromUnavailableDaemon(t *testing.T) {
+	const ubuntu = "os=ubuntu\nrelease=24.04\narch=aarch64\nprivileged=1\n"
+	missing := parseDockerEnvironment(ubuntu)
+	if !missing.CanInstall || missing.Ready {
+		t.Fatalf("missing: %+v", missing)
+	}
+	unavailable := parseDockerEnvironment(ubuntu + "installed=1\n")
+	if unavailable.CanInstall || unavailable.Ready {
+		t.Fatalf("unavailable: %+v", unavailable)
+	}
+	ready := parseDockerEnvironment(ubuntu + "installed=1\nready=1\ncompose=1\nversion=29.0\n")
+	if ready.CanInstall || !ready.Ready || !ready.Compose {
+		t.Fatalf("ready: %+v", ready)
+	}
+}

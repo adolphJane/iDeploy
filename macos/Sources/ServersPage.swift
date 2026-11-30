@@ -116,6 +116,12 @@ struct ServersPage: View {
                         Spacer()
                         Button("移除", role: .destructive) { deleteTarget = server }
                     }
+                    ServerBaseServicesPanel(
+                        server: server,
+                        inventory: loadedContainersID == server.id ? containers : J(nil),
+                        loadingInventory: loadingContainers
+                    ) { loadContainers(server.id) }
+                    .id(server.id)
                     GroupBox("服务端 Agent") {
                         VStack(alignment: .leading, spacing: 14) {
                             HStack(spacing: 10) {
@@ -154,9 +160,12 @@ struct ServersPage: View {
                                     KeyValue(key: "CPU", value: "\(cpu["status"].string == "ok" ? String(format: "%.1f%%", (cpu["usagePercent"].raw as? NSNumber)?.doubleValue ?? 0) : cpu["status"].string) · \(cpu["logicalCores"].string) 核")
                                     KeyValue(key: "内存", value: "\(ByteCountFormatter.string(fromByteCount: Int64(memory["usedBytes"].int), countStyle: .binary)) / \(ByteCountFormatter.string(fromByteCount: Int64(memory["totalBytes"].int), countStyle: .binary))")
                                 }
-                                ForEach(0..<metrics["storage"].array.count, id: \.self) { index in
-                                    let disk = metrics["storage"][index]
-                                    KeyValue(key: "存储", value: "\(disk["mountPoint"].string) · \(ByteCountFormatter.string(fromByteCount: Int64(disk["usedBytes"].int), countStyle: .binary)) / \(ByteCountFormatter.string(fromByteCount: Int64(disk["totalBytes"].int), countStyle: .binary))")
+                                let disks = metrics["storage"].array
+                                if disks.isEmpty {
+                                    KeyValue(key: "存储", value: "暂无采集数据")
+                                }
+                                ForEach(disks.indices, id: \.self) { index in
+                                    KeyValue(key: "存储", value: serverStorageSummary(disks[index]))
                                 }
                             }
                             Rectangle().fill(DeployStyle.line).frame(height: 1)
@@ -430,6 +439,38 @@ struct ServersPage: View {
     }
 }
 
+func serverStorageSummary(_ disk: J) -> String {
+    let mount = disk["mountPoint"].string
+    let dockerPath = disk["dockerDataPath"].string
+    let location: String
+    if mount == "/" {
+        location = dockerPath.isEmpty ? "根分区 (/)" : "根分区 (/) · 含 Docker 数据"
+    } else if !mount.isEmpty {
+        location = "Docker 数据盘 (\(mount))"
+    } else {
+        location = dockerPath.isEmpty ? "根分区" : "Docker 数据目录 (\(dockerPath))"
+    }
+
+    guard disk["status"].string == "ok",
+          let used = UInt64(disk["usedBytes"].string),
+          let available = UInt64(disk["availableBytes"].string),
+          let total = UInt64(disk["totalBytes"].string), total > 0 else {
+        let error = disk["error"].string
+        let detail = error.isEmpty ? "容量未采集" : "容量读取失败（\(error)）"
+        return "\(location) · \(detail)"
+    }
+    let formatter = MeasurementFormatter()
+    formatter.unitOptions = .providedUnit
+    formatter.numberFormatter.maximumFractionDigits = 2
+    let units: [UnitInformationStorage] = [.exbibytes, .pebibytes, .tebibytes, .gibibytes, .mebibytes, .kibibytes]
+    func size(_ count: UInt64) -> String {
+        let bytes = Measurement(value: Double(count), unit: UnitInformationStorage.bytes)
+        let unit = units.first { bytes.converted(to: $0).value >= 1 } ?? .bytes
+        return formatter.string(from: bytes.converted(to: unit))
+    }
+    return "\(location) · 已用 \(size(used)) · 可用 \(size(available)) · 总计 \(size(total))"
+}
+
 struct ServerFormView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -523,8 +564,9 @@ struct ServerFormView: View {
                         if method == "password" {
                             VStack(alignment: .leading, spacing: 7) {
                                 Text("登录密码").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                                SecureField("输入服务器密码", text: $password)
-                                    .textFieldStyle(.roundedBorder)
+                                AppCredentialField("输入服务器密码", text: $password,
+                                                   saved: server?["authMethod"].string == "password"
+                                                       ? SavedCredential("server", entry: server, field: "password") : nil)
                             }
                         }
                         if method == "private_key" {
@@ -545,8 +587,9 @@ struct ServerFormView: View {
                                 }
                                 VStack(alignment: .leading, spacing: 7) {
                                     Text("私钥口令").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                                    SecureField("如私钥没有口令，可留空", text: $passphrase)
-                                        .textFieldStyle(.roundedBorder)
+                                    AppCredentialField("如私钥没有口令，可留空", text: $passphrase,
+                                                       saved: server?["authMethod"].string == "private_key"
+                                                           ? SavedCredential("server", entry: server, field: "passphrase") : nil)
                                 }
                             }
                         }

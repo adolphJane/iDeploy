@@ -28,9 +28,9 @@ func (s *Store) Create(ctx context.Context, input Input) (Target, error) {
 	now := formatTime(time.Now())
 	ports, _ := json.Marshal(input.ContainerPorts)
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO deployment_targets(id, project_id, server_id, desired_state, created_at, updated_at, workload_kind, workload_name, container_ports_json, restart_policy, build_mode, environment, database_connection_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,''))
-	`, id, input.ProjectID, input.ServerID, DesiredRunning, now, now, input.WorkloadKind, input.WorkloadName, string(ports), input.RestartPolicy, input.BuildMode, input.Environment, databaseConnectionID(input.DatabaseConnectionID))
+		INSERT INTO deployment_targets(id, project_id, server_id, desired_state, created_at, updated_at, workload_kind, workload_name, container_ports_json, restart_policy, build_mode, environment, database_connection_id, compose_runtime_path)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?,''), ?)
+	`, id, input.ProjectID, input.ServerID, DesiredRunning, now, now, input.WorkloadKind, input.WorkloadName, string(ports), input.RestartPolicy, input.BuildMode, input.Environment, trimmedOptional(input.DatabaseConnectionID), trimmedOptional(input.ComposeRuntimePath))
 	if err != nil {
 		return Target{}, deploymentConfigurationError(err)
 	}
@@ -92,12 +92,12 @@ func (s *Store) Configure(ctx context.Context, id string, input Input) error {
 	ports, _ := json.Marshal(input.ContainerPorts)
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE deployment_targets
-		SET workload_kind=?, workload_name=?, container_ports_json=?, restart_policy=?, build_mode=?, environment=?, database_connection_id=NULLIF(?,''), updated_at=?
+		SET workload_kind=?, workload_name=?, container_ports_json=?, restart_policy=?, build_mode=?, environment=?, database_connection_id=NULLIF(?,''), compose_runtime_path=?, updated_at=?
 		WHERE id=? AND NOT EXISTS (
 			SELECT 1 FROM jobs WHERE lock_key='server:' || deployment_targets.server_id
 			AND status IN ('queued','running','canceling')
 		)
-	`, input.WorkloadKind, input.WorkloadName, string(ports), input.RestartPolicy, input.BuildMode, input.Environment, databaseConnectionID(input.DatabaseConnectionID), formatTime(time.Now()), id)
+	`, input.WorkloadKind, input.WorkloadName, string(ports), input.RestartPolicy, input.BuildMode, input.Environment, trimmedOptional(input.DatabaseConnectionID), trimmedOptional(input.ComposeRuntimePath), formatTime(time.Now()), id)
 	if err != nil {
 		return deploymentConfigurationError(err)
 	}
@@ -125,13 +125,13 @@ func (s *Store) Update(ctx context.Context, id string, input Input) (Target, err
 	result, err := s.db.ExecContext(ctx, `
 		UPDATE deployment_targets
 		SET project_id=?, server_id=?, workload_kind=?, workload_name=?,
-			container_ports_json=?, restart_policy=?, build_mode=?, environment=?, database_connection_id=NULLIF(?,''), updated_at=?
+			container_ports_json=?, restart_policy=?, build_mode=?, environment=?, database_connection_id=NULLIF(?,''), compose_runtime_path=?, updated_at=?
 		WHERE id=? AND NOT EXISTS (
 			SELECT 1 FROM jobs WHERE status IN ('queued','running','canceling')
 			AND lock_key IN ('server:' || ?, 'server:' || ?)
 		)
 	`, input.ProjectID, input.ServerID, input.WorkloadKind, input.WorkloadName,
-		string(ports), input.RestartPolicy, input.BuildMode, input.Environment, databaseConnectionID(input.DatabaseConnectionID), formatTime(time.Now()), id, current.ServerID, input.ServerID)
+		string(ports), input.RestartPolicy, input.BuildMode, input.Environment, trimmedOptional(input.DatabaseConnectionID), trimmedOptional(input.ComposeRuntimePath), formatTime(time.Now()), id, current.ServerID, input.ServerID)
 	if err != nil {
 		return Target{}, deploymentConfigurationError(err)
 	}
@@ -257,10 +257,10 @@ func (s *Store) CreateRelease(ctx context.Context, input ReleaseInput) (Release,
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO deployment_releases(
 			id, deployment_id, registry_id, action, version, image_ref, manifest, manifest_envelope,
-			rollback_to_id, status, environment_revision, created_at, build_mode, image_tag
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			rollback_to_id, status, environment_revision, created_at, build_mode, image_tag, promoted_from_id, source_revision
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, id, input.DeploymentID, registryID, input.Action, input.Version, input.ImageRef,
-		"", manifestEnvelope, rollbackToID, ReleaseQueued, environmentRevision, now, input.BuildMode, imageTag)
+		"", manifestEnvelope, rollbackToID, ReleaseQueued, environmentRevision, now, input.BuildMode, imageTag, input.PromotedFromID, input.SourceRevision)
 	if err != nil {
 		return Release{}, fmt.Errorf("create deployment release: %w", err)
 	}
@@ -278,7 +278,7 @@ func (s *Store) CreateRelease(ctx context.Context, input ReleaseInput) (Release,
 }
 
 func (s *Store) VersionHistory(ctx context.Context, id string) ([]Release, error) {
-	rows, err := s.db.QueryContext(ctx, releaseSelect+" WHERE deployment_id=? ORDER BY created_at DESC, rowid DESC", id)
+	rows, err := s.db.QueryContext(ctx, releaseSelect+" WHERE deployment_id=? ORDER BY "+releaseCreationOrder, id)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func (s *Store) ListReleases(ctx context.Context, deploymentID string, limit int
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := s.db.QueryContext(ctx, releaseSelect+" WHERE deployment_id=? ORDER BY created_at DESC LIMIT ?", deploymentID, limit)
+	rows, err := s.db.QueryContext(ctx, releaseSelect+" WHERE deployment_id=? ORDER BY "+releaseCreationOrder+" LIMIT ?", deploymentID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list deployment releases: %w", err)
 	}
@@ -425,8 +425,36 @@ func (s *Store) ListReleases(ctx context.Context, deploymentID string, limit int
 	return result, rows.Err()
 }
 
+// UTC timestamps omit fractional seconds when the fraction is zero. Removing
+// the trailing Z makes those timestamps sort before later fractional values.
+const releaseCreationOrder = "rtrim(created_at, 'Z') DESC, rowid DESC"
+const latestSucceededReleaseClause = "status='succeeded' ORDER BY " + releaseCreationOrder + " LIMIT 1"
+
+// LatestSucceededVersions reads only version metadata. A dashboard can show a
+// successful version without paging through history or opening its manifest.
+func (s *Store) LatestSucceededVersions(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT target.id, COALESCE((
+			SELECT version FROM deployment_releases WHERE deployment_id=target.id AND `+latestSucceededReleaseClause+`
+		), '') FROM deployment_targets target
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("读取部署最近成功版本: %w", err)
+	}
+	defer rows.Close()
+	versions := make(map[string]string)
+	for rows.Next() {
+		var id, version string
+		if err := rows.Scan(&id, &version); err != nil {
+			return nil, err
+		}
+		versions[id] = version
+	}
+	return versions, rows.Err()
+}
+
 func (s *Store) LatestSucceededRelease(ctx context.Context, deploymentID string) (Release, error) {
-	value, err := scanRelease(s.db.QueryRowContext(ctx, releaseSelect+" WHERE deployment_id=? AND status='succeeded' ORDER BY created_at DESC,rowid DESC LIMIT 1", deploymentID))
+	value, err := scanRelease(s.db.QueryRowContext(ctx, releaseSelect+" WHERE deployment_id=? AND "+latestSucceededReleaseClause, deploymentID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Release{}, ErrNotFound
 	}
@@ -525,7 +553,7 @@ const releaseSelect = `
 	SELECT id, deployment_id, COALESCE(registry_id,''), COALESCE(job_id,''), action,
 		version, image_ref, source_revision, manifest, manifest_envelope, COALESCE(rollback_to_id,''),
 		status, detail, environment_revision, created_at, finished_at, build_mode,
-		source_commit, delivery_ref, delivery_commit, delivery_digest, remote_job_id, image_tag
+		source_commit, delivery_ref, delivery_commit, delivery_digest, remote_job_id, image_tag, promoted_from_id
 	FROM deployment_releases
 `
 
@@ -536,7 +564,7 @@ func scanRelease(row scanner) (Release, error) {
 	if err := row.Scan(&value.ID, &value.DeploymentID, &value.RegistryID, &value.JobID,
 		&value.Action, &value.Version, &value.ImageRef, &value.SourceRevision, &value.Manifest, &value.manifestEnvelope,
 		&value.RollbackToID, &status, &value.Detail, &value.EnvironmentRevision, &createdAt, &finishedAt,
-		&value.BuildMode, &value.SourceCommit, &value.DeliveryRef, &value.DeliveryCommit, &value.DeliveryDigest, &value.RemoteJobID, &value.ImageTag); err != nil {
+		&value.BuildMode, &value.SourceCommit, &value.DeliveryRef, &value.DeliveryCommit, &value.DeliveryDigest, &value.RemoteJobID, &value.ImageTag, &value.PromotedFromID); err != nil {
 		return Release{}, err
 	}
 	value.Status = ReleaseStatus(status)
@@ -568,7 +596,7 @@ func hydrateManifest(ctx context.Context, value *Release) error {
 
 const targetSelect = `
 	SELECT id, project_id, server_id, desired_state, created_at, updated_at, workload_kind, workload_name,
-		container_ports_json, restart_policy, environment_revision, applied_environment_revision, build_mode, environment, COALESCE(database_connection_id,'')
+		container_ports_json, restart_policy, environment_revision, applied_environment_revision, build_mode, environment, COALESCE(database_connection_id,''), compose_runtime_path
 	FROM deployment_targets
 `
 
@@ -578,7 +606,7 @@ func scanTarget(row scanner) (Target, error) {
 	var value Target
 	var portsJSON string
 	var desiredState, createdAt, updatedAt string
-	if err := row.Scan(&value.ID, &value.ProjectID, &value.ServerID, &desiredState, &createdAt, &updatedAt, &value.WorkloadKind, &value.WorkloadName, &portsJSON, &value.RestartPolicy, &value.EnvironmentRevision, &value.AppliedEnvironmentRevision, &value.BuildMode, &value.Environment, &value.DatabaseConnectionID); err != nil {
+	if err := row.Scan(&value.ID, &value.ProjectID, &value.ServerID, &desiredState, &createdAt, &updatedAt, &value.WorkloadKind, &value.WorkloadName, &portsJSON, &value.RestartPolicy, &value.EnvironmentRevision, &value.AppliedEnvironmentRevision, &value.BuildMode, &value.Environment, &value.DatabaseConnectionID, &value.ComposeRuntimePath); err != nil {
 		return Target{}, err
 	}
 	value.DesiredState = DesiredState(desiredState)

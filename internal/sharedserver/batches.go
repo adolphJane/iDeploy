@@ -57,19 +57,31 @@ func (s *Server) writeBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	for _, item := range input.Secrets {
+	encoded, _ := json.Marshal(input)
+	var key []byte
+	if len(input.Secrets) != 0 {
+		var err error
+		key, err = s.releaseVaultKey(r.Context())
+		if err != nil {
+			http.Error(w, "vault unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer clear(key)
+	}
+	for i := range input.Secrets {
+		item := &input.Secrets[i]
 		if item.ID == "" || len(item.ID) > 128 || item.ExpectedRevision < 0 || seen["secret/"+item.ID] || len(item.Envelope) > secretEnvelopeLimit(item.ID) {
 			http.Error(w, "invalid secret", http.StatusBadRequest)
 			return
 		}
 		seen["secret/"+item.ID] = true
-		var shape sharedworkspace.Envelope
-		if json.Unmarshal(item.Envelope, &shape) != nil || shape.Nonce == "" || shape.Ciphertext == "" {
-			http.Error(w, "encrypted envelope required", http.StatusBadRequest)
+		envelope, err := validatedSecretEnvelope(key, item.ID, item.Envelope)
+		if err != nil {
+			http.Error(w, "invalid encrypted secret", http.StatusBadRequest)
 			return
 		}
+		item.Envelope = envelope
 	}
-	encoded, _ := json.Marshal(input)
 	sum := sha256.Sum256(encoded)
 	digest := hex.EncodeToString(sum[:])
 	tx, err := s.db.BeginTx(r.Context(), nil)

@@ -436,7 +436,8 @@ struct ProjectFormView: View {
                                 Text("HTTPS Git 用户名与令牌（可选）").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
                                 HStack(spacing: 12) {
                                     TextField("用户名", text: $gitUsername).textFieldStyle(.roundedBorder)
-                                    SecureField("访问令牌，留空保留已有凭据", text: $gitToken).textFieldStyle(.roundedBorder)
+                                    AppCredentialField("访问令牌，留空保留已有凭据", text: $gitToken,
+                                                       saved: SavedCredential("project_git", entry: project, configuredKey: "gitCredentialConfigured"))
                                 }
                                 if project?["gitCredentialConfigured"].bool == true {
                                     Text("已保存凭据；留空令牌将继续使用原凭据。")

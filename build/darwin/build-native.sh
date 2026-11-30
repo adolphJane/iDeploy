@@ -38,7 +38,7 @@ done
 
 mkdir -p bin/native-build/agents
 mkdir -p bin/native-build/shared-server
-mkdir -p bin/native-build/workers
+mkdir -p bin/native-build/workers bin/native-build/service-check
 for agent_arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH="$agent_arch" \
     go build -trimpath -buildvcs=false -ldflags="-w -s" \
@@ -49,6 +49,9 @@ for agent_arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH="$agent_arch" \
     go build -trimpath -buildvcs=false -ldflags="-w -s" \
       -o "bin/native-build/workers/ideploy-worker-linux-$agent_arch" ./cmd/ideploy-worker
+  CGO_ENABLED=0 GOOS=linux GOARCH="$agent_arch" \
+    go build -trimpath -buildvcs=false -ldflags="-w -s" \
+      -o "bin/native-build/service-check/ideploy-service-check-linux-$agent_arch" ./cmd/ideploy-service-check
 done
 
 if [[ "$mode" == build ]]; then
@@ -73,6 +76,8 @@ mkdir -p "$app/Contents/Resources/agents"
 cp bin/native-build/agents/ideploy-agent-linux-* "$app/Contents/Resources/agents/"
 mkdir -p "$app/Contents/Resources/shared-server"
 cp bin/native-build/shared-server/ideploy-server-linux-* "$app/Contents/Resources/shared-server/"
+mkdir -p "$app/Contents/Resources/service-check"
+cp bin/native-build/service-check/ideploy-service-check-linux-* "$app/Contents/Resources/service-check/"
 mkdir -p "$app/Contents/Resources/workers"
 cp bin/native-build/workers/ideploy-worker-linux-* "$app/Contents/Resources/workers/"
 cp build/darwin/Info.plist "$app/Contents/Info.plist"

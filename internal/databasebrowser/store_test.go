@@ -61,15 +61,18 @@ func TestConnectionValidationUsesDatabaseDefaults(t *testing.T) {
 	}
 }
 
-func TestMySQLConnectionMayOmitDefaultDatabase(t *testing.T) {
-	connection, err := (databasebrowser.NewConnection{Name: "MySQL", Driver: databasebrowser.DriverMySQL, Host: "127.0.0.1", Username: "readonly"}).Validate()
-	if err != nil {
-		t.Fatalf("validate mysql without database: %v", err)
-	}
-	if connection.DatabaseName != "" {
-		t.Fatalf("database name = %q, want empty", connection.DatabaseName)
-	}
-	if _, err := (databasebrowser.NewConnection{Name: "PostgreSQL", Driver: databasebrowser.DriverPostgres, Host: "127.0.0.1", Username: "readonly"}).Validate(); err == nil {
-		t.Fatal("expected PostgreSQL validation to require a database")
+func TestConnectionMayOmitDefaultDatabase(t *testing.T) {
+	for _, driver := range []databasebrowser.Driver{databasebrowser.DriverMySQL, databasebrowser.DriverPostgres} {
+		t.Run(string(driver), func(t *testing.T) {
+			connection, err := (databasebrowser.NewConnection{
+				Name: "Fixture", Driver: driver, Host: "127.0.0.1", Username: "readonly",
+			}).Validate()
+			if err != nil {
+				t.Fatalf("validate connection without database: %v", err)
+			}
+			if connection.DatabaseName != "" {
+				t.Fatalf("database name = %q, want empty", connection.DatabaseName)
+			}
+		})
 	}
 }

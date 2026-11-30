@@ -25,8 +25,8 @@ func TestOpenAppliesMigrationsIdempotently(t *testing.T) {
 	if err := first.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migrations != 30 {
-		t.Fatalf("expected 30 applied migrations, got %d", migrations)
+	if migrations != 34 {
+		t.Fatalf("expected 34 applied migrations, got %d", migrations)
 	}
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first database: %v", err)
@@ -41,7 +41,7 @@ func TestOpenAppliesMigrationsIdempotently(t *testing.T) {
 	if err := second.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatalf("count migrations after reopen: %v", err)
 	}
-	if migrations != 30 {
+	if migrations != 34 {
 		t.Fatalf("migration was not idempotent: got %d rows", migrations)
 	}
 }
@@ -116,6 +116,47 @@ func openLegacyDatabase(t *testing.T, ctx context.Context, path string, lastVers
 		}
 	}
 	return legacy
+}
+
+func TestUpgradeServiceCatalogPreservesExistingBindings(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "services-32.db")
+	legacy := openLegacyDatabase(t, ctx, path, 32)
+	_, err := legacy.ExecContext(ctx, `
+		INSERT INTO projects(id,name,description,created_at,updated_at) VALUES('p','App','','now','now');
+		INSERT INTO servers(id,name,host,port,ssh_user,created_at,updated_at) VALUES('s','Server','server.test',22,'tester','now','now');
+		INSERT INTO deployment_targets(id,project_id,server_id,desired_state,environment,created_at,updated_at)
+			VALUES('d','p','s','running','test','now','now');
+		INSERT INTO service_instances(id,name,kind,environment,management,created_at)
+			VALUES('redis','Cache','redis','test','registered','now');
+		INSERT INTO service_nodes(id,instance_id,server_id,host,port,position) VALUES('node','redis','s','server.test',6379,0);
+		INSERT INTO service_accounts(id,instance_id,username) VALUES('account','redis','fixture');
+		INSERT INTO service_bindings(id,deployment_id,instance_id,account_id,prefix) VALUES('binding','d','redis','account','REDIS');
+		INSERT INTO service_observations(instance_id,status,detail,checked_at) VALUES('redis','ready','fixture','now');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := database.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	var status string
+	err = upgraded.QueryRowContext(ctx, `SELECT o.status FROM service_bindings b
+		JOIN service_accounts a ON a.id=b.account_id
+		JOIN service_nodes n ON n.instance_id=b.instance_id
+		JOIN service_observations o ON o.instance_id=b.instance_id
+		WHERE b.id='binding' AND a.id='account' AND n.id='node'`).Scan(&status)
+	if err != nil || status != "ready" {
+		t.Fatalf("existing binding after migration: status %q, error %v", status, err)
+	}
+	if _, err := upgraded.ExecContext(ctx, "UPDATE deployment_targets SET environment='production' WHERE id='d'"); err == nil {
+		t.Fatal("environment guard stopped protecting the existing binding")
+	}
 }
 
 func TestUpgradePreservesExistingAliDNSConnection(t *testing.T) {

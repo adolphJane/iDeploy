@@ -129,7 +129,7 @@ func (s *SystemService) PreflightDeployment(input DeploymentPreflightInput) (Dep
 	if err != nil {
 		return DeploymentPreflightView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := s.credentialTimeout(3 * time.Minute)
 	defer cancel()
 	target, err := deployments.Get(ctx, input.DeploymentID)
 	if err != nil {
@@ -212,6 +212,17 @@ func (s *SystemService) PreflightDeployment(input DeploymentPreflightInput) (Dep
 				add("compose", "failed", "Compose 文件不存在: "+projectValue.ComposePath)
 			} else {
 				add("compose", "ok", "Compose 文件可读取: "+projectValue.ComposePath)
+			}
+			if target.ComposeRuntimePath != "" {
+				contents, err := readComposeRuntimeFile(root, target.ComposeRuntimePath)
+				if err == nil {
+					_, err = composeRuntimeDocument(contents)
+				}
+				if err != nil {
+					add("compose_runtime", "failed", err.Error())
+				} else {
+					add("compose_runtime", "ok", "Compose 运行文件可读取")
+				}
 			}
 		} else {
 			dockerfile, pathErr := secureProjectFile(root, projectValue.DockerfilePath)
@@ -303,7 +314,7 @@ func (s *SystemService) PreflightDeployment(input DeploymentPreflightInput) (Dep
 	}
 
 	setStage(4, "正在检查环境变量和构建秘密")
-	if target.WorkloadKind == "container" || target.WorkloadKind == "compose" && target.BuildMode == deployment.BuildRemote {
+	if target.WorkloadKind == "container" || target.ComposeRuntimePath != "" || target.WorkloadKind == "compose" && target.BuildMode == deployment.BuildRemote {
 		environmentVariables, environmentErr := deployments.ListEnvironment(ctx, target.ID)
 		if environmentErr != nil {
 			add("environment", "failed", environmentErr.Error())
@@ -319,7 +330,7 @@ func (s *SystemService) PreflightDeployment(input DeploymentPreflightInput) (Dep
 			}
 			if len(missing) > 0 {
 				add("environment", "failed", "以下秘密变量未配置或不可用: "+strings.Join(missing, "、"))
-			} else if target.WorkloadKind == "compose" {
+			} else if target.WorkloadKind == "compose" && target.ComposeRuntimePath == "" {
 				add("environment", "ok", fmt.Sprintf("%d 个 Compose 构建秘密可用", len(environmentVariables)))
 			} else if len(environmentVariables) == 0 {
 				add("environment", "warning", "尚未配置运行环境变量；如应用依赖数据库，请先补充")
@@ -346,6 +357,15 @@ func (s *SystemService) PreflightDeployment(input DeploymentPreflightInput) (Dep
 		return view, nil
 	}
 	add("server_connection", "ok", probe.Detail)
+	if bindings, err := s.ListDeploymentServiceBindings(target.ID); err != nil {
+		add("service_bindings", "failed", err.Error())
+	} else if len(bindings) > 0 {
+		if err := s.checkDeploymentServices(ctx, target, host); err != nil {
+			add("service_bindings", "failed", err.Error())
+		} else {
+			add("service_bindings", "ok", "目标服务器的服务连接、认证和绑定变量验证通过")
+		}
+	}
 	setStage(5, "正在读取目标 Docker 平台")
 	platform, platformErr := remote.DockerPlatform(ctx, host)
 	if platformErr != nil {

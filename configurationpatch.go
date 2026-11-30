@@ -39,7 +39,7 @@ func (s *SystemService) PatchProject(id string, patch ProjectPatchInput) (Projec
 	if err != nil {
 		return ProjectView{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := s.credentialTimeout(5 * time.Second)
 	defer cancel()
 	current, err := projects.Get(ctx, strings.TrimSpace(id))
 	if err != nil {
@@ -132,7 +132,7 @@ func (s *SystemService) CloneDeployment(id string, patch DeploymentPatchInput) (
 		return DeploymentView{}, err
 	}
 	input := DeploymentInput{
-		DatabaseConnectionID: patch.DatabaseConnectionID, BuildMode: string(current.BuildMode),
+		DatabaseConnectionID: patch.DatabaseConnectionID, BuildMode: string(current.BuildMode), ComposeRuntimePath: &current.ComposeRuntimePath,
 		ProjectID: current.ProjectID, ServerID: current.ServerID, WorkloadKind: current.WorkloadKind,
 		WorkloadName: current.WorkloadName, ContainerPorts: append([]string(nil), current.ContainerPorts...),
 		RestartPolicy: current.RestartPolicy,

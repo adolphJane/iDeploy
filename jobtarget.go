@@ -9,6 +9,15 @@ import (
 
 func (s *SystemService) describeJobTarget(ctx context.Context, task job.Job, view *JobView) {
 	switch task.Type {
+	case "service.instance":
+		var input BaseServiceOperationInput
+		if json.Unmarshal([]byte(task.Payload), &input) == nil {
+			if store, err := s.baseServiceStore(); err == nil {
+				if target, err := store.Get(ctx, input.InstanceID); err == nil {
+					view.TargetName, view.Environment = target.Name, target.Environment
+				}
+			}
+		}
 	case "database.instance":
 		var input managedDatabaseOperation
 		if json.Unmarshal([]byte(task.Payload), &input) == nil {
@@ -18,7 +27,7 @@ func (s *SystemService) describeJobTarget(ctx context.Context, task job.Job, vie
 				}
 			}
 		}
-	case "deployment.operation", "deployment.release", "deployment.rollback", "deployment.resume":
+	case "deployment.operation", "deployment.release", "deployment.rollback", "deployment.resume", "deployment.promote":
 		var input struct {
 			ID        string `json:"id"`
 			ReleaseID string `json:"releaseId"`

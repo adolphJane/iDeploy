@@ -12,7 +12,13 @@ import (
 )
 
 func hasDeploymentEnvironmentConstraints(kind string) bool {
-	return kind == "r.deployments" || kind == "r.databases" || kind == "r.servers"
+	switch kind {
+	case "r.deployments", "r.databases", "r.servers", "r.managed_databases", "r.managed_database_backups",
+		"r.service_instances", "r.service_nodes", "r.service_accounts", "r.service_bindings", "r.service_release_configurations":
+		return true
+	default:
+		return false
+	}
 }
 
 func lockWorkspaceMutation(ctx context.Context, tx *sql.Tx) error {
@@ -89,5 +95,5 @@ func validateDeploymentEnvironments(ctx context.Context, tx *sql.Tx) error {
 		}
 		namedServers[host] = true
 	}
-	return nil
+	return validateBaseServiceResources(ctx, tx)
 }

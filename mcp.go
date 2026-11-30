@@ -40,6 +40,10 @@ type mcpPreflightProgressInput struct {
 	RequestID string `json:"request_id" jsonschema:"progress key supplied to preflight_deployment"`
 }
 
+type mcpBaseServiceInput struct {
+	ServiceID string `json:"service_id" jsonschema:"stable service identifier returned by list_service_instances"`
+}
+
 type mcpServerInput struct {
 	ServerID string `json:"server_id" jsonschema:"stable server identifier returned by list_servers"`
 }
@@ -168,7 +172,7 @@ type mcpUpdateDeploymentEnvironmentInput struct {
 	RequestID    string            `json:"request_id,omitempty" jsonschema:"optional caller-generated idempotency key; reuse it when retrying an uncertain request"`
 	DeploymentID string            `json:"deployment_id" jsonschema:"stable single-container deployment identifier"`
 	Variables    map[string]string `json:"variables,omitempty" jsonschema:"plain non-secret environment variables to create or replace"`
-	Remove       []string          `json:"remove,omitempty" jsonschema:"environment variable names to remove; removing a configured secret also deletes it from Keychain"`
+	Remove       []string          `json:"remove,omitempty" jsonschema:"environment variable names to remove; removing a configured secret also deletes its saved credential"`
 }
 
 type mcpDeploymentSecretPromptInput struct {
@@ -306,6 +310,36 @@ func registerMCPReadTools(server *mcp.Server, service *mcpService) {
 		Name: "list_servers", Description: "List deployment servers configured in iDeploy. Credentials are never returned.",
 		Annotations: mcpReadAnnotations("List servers", false),
 	}, mcpReadTimeout, listRequest("server.list"), "Listed iDeploy servers.")
+
+	registerMCPCommandTool(server, service, &mcp.Tool{
+		Name: "list_service_templates", Description: "List the built-in iDeploy infrastructure service templates.",
+		Annotations: mcpReadAnnotations("List service templates", false),
+	}, mcpReadTimeout, listRequest("service.templates"), "Listed infrastructure service templates.")
+
+	registerMCPCommandTool(server, service, &mcp.Tool{
+		Name: "list_service_instances", Description: "List shared infrastructure service instances, environment, endpoints and observed state. Returns no credentials.",
+		Annotations: mcpReadAnnotations("List service instances", false),
+	}, mcpReadTimeout, listRequest("service.list"), "Listed iDeploy infrastructure services.")
+
+	registerMCPCommandTool(server, service, &mcp.Tool{
+		Name: "get_service_instance", Description: "Read a service instance, its nodes, account names and linked deployments. Returns no credentials.",
+		Annotations: mcpReadAnnotations("Get service instance", false),
+	}, mcpReadTimeout, func(input mcpBaseServiceInput) (cliRequest, error) {
+		if err := requireMCPValue("service_id", input.ServiceID); err != nil {
+			return cliRequest{}, err
+		}
+		return cliRequest{Command: "service.get", ID: strings.TrimSpace(input.ServiceID)}, nil
+	}, "Returned an iDeploy infrastructure service.")
+
+	registerMCPCommandTool(server, service, &mcp.Tool{
+		Name: "inspect_service_runtime", Description: "Inspect a managed infrastructure service's actual container image and storage mounts.",
+		Annotations: mcpReadAnnotations("Inspect service runtime", true),
+	}, time.Minute, func(input mcpBaseServiceInput) (cliRequest, error) {
+		if err := requireMCPValue("service_id", input.ServiceID); err != nil {
+			return cliRequest{}, err
+		}
+		return cliRequest{Command: "service.inspect", ID: strings.TrimSpace(input.ServiceID)}, nil
+	}, "Inspected the infrastructure service runtime.")
 
 	registerMCPCommandTool(server, service, &mcp.Tool{
 		Name: "get_server_agent_status", Description: "Read the server Agent connection state, version, CPU, memory, and storage metrics. Credentials are never returned.",
@@ -673,7 +707,7 @@ func registerMCPMutationTools(server *mcp.Server, service *mcpService) {
 			Command: "deployment.environment.secret.prompt", RequestID: strings.TrimSpace(input.RequestID),
 			ID: strings.TrimSpace(input.DeploymentID), DeploymentSecretName: strings.TrimSpace(input.Name), TimeoutMS: (5 * time.Minute).Milliseconds(),
 		}, nil
-	}, "Stored the deployment secret in Keychain without returning its value.")
+	}, "Stored the deployment secret encrypted without returning its value.")
 
 	registerMCPCommandTool(server, service, &mcp.Tool{
 		Name: "clone_deployment", Description: "Clone an existing local deployment configuration for another server or workload name. The clone has no release history and does not change any remote workload.",

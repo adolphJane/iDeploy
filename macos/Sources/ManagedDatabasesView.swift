@@ -28,8 +28,8 @@ struct ManagedDatabasesView: View {
                     .buttonStyle(DeployPrimaryButtonStyle())
             }
             Picker("环境", selection: $environment) {
-                Text("测试环境").tag("test")
-                Text("线上环境").tag("production")
+                Text(DeploymentEnvironmentLabel.name("test")).tag("test")
+                Text(DeploymentEnvironmentLabel.name("production")).tag("production")
             }
             .pickerStyle(.segmented)
             .onChange(of: environment) { _ in select("") }
@@ -140,6 +140,7 @@ struct ManagedDatabasesView: View {
                 .textSelection(.enabled)
             Text("库名 " + instance["databaseName"].string + " · " + statusLabel(status))
                 .foregroundStyle(DeployStyle.muted)
+            ManagedDatabaseCredentialButtons(instanceID: instance.id)
             if status == "restore_failed" {
                 Text("请新建实例后重新恢复备份。")
                     .foregroundStyle(.orange)
@@ -287,9 +288,9 @@ private struct ManagedDatabaseForm: View {
                 TextField("私网监听 IPv4", text: $listenIP)
                 TextField("主机端口", text: $port)
                 TextField("业务库名", text: $database)
-                SecureField("管理员密码", text: $password)
+                AppCredentialField("管理员密码", text: $password)
                 TextField("应用账号", text: $appUsername)
-                SecureField("应用账号密码", text: $appPassword)
+                AppCredentialField("应用账号密码", text: $appPassword)
                 Text("密码至少 16 字节。保存后可单独部署或将备份恢复到此实例。")
                     .foregroundStyle(DeployStyle.muted)
             }
