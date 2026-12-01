@@ -90,7 +90,7 @@ func applyMigrations(ctx context.Context, db *sql.DB) error {
 		if err != nil {
 			return fmt.Errorf("begin migration %q: %w", entry.Name(), err)
 		}
-		if _, err := tx.ExecContext(ctx, string(contents)); err != nil {
+		if err := executeMigration(ctx, tx, version, string(contents)); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("apply migration %q: %w", entry.Name(), err)
 		}
@@ -107,4 +107,17 @@ func applyMigrations(ctx context.Context, db *sql.DB) error {
 	}
 
 	return nil
+}
+
+func executeMigration(ctx context.Context, tx *sql.Tx, version int, contents string) error {
+	if version == 35 {
+		// Some databases already received this column in migration 034.
+		var exists bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_credentials') WHERE name='legacy_removed')`).Scan(&exists)
+		if err != nil || exists {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, contents)
+	return err
 }

@@ -25,8 +25,8 @@ func TestOpenAppliesMigrationsIdempotently(t *testing.T) {
 	if err := first.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migrations != 34 {
-		t.Fatalf("expected 34 applied migrations, got %d", migrations)
+	if migrations != 35 {
+		t.Fatalf("expected 35 applied migrations, got %d", migrations)
 	}
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first database: %v", err)
@@ -41,8 +41,49 @@ func TestOpenAppliesMigrationsIdempotently(t *testing.T) {
 	if err := second.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&migrations); err != nil {
 		t.Fatalf("count migrations after reopen: %v", err)
 	}
-	if migrations != 34 {
+	if migrations != 35 {
 		t.Fatalf("migration was not idempotent: got %d rows", migrations)
+	}
+}
+
+func TestUpgradePreservesLocalCredentialEnvelopes(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		dropColumn bool
+		removed    int
+	}{
+		{name: "early version 34", dropColumn: true},
+		{name: "version 34 with cleanup flag", removed: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			path := filepath.Join(t.TempDir(), "credentials.db")
+			legacy := openLegacyDatabase(t, ctx, path, 34)
+			if _, err := legacy.ExecContext(ctx, `INSERT INTO local_credentials(ref,envelope,legacy_removed)
+				VALUES('fixture', zeroblob(29), ?)`, tc.removed); err != nil {
+				t.Fatal(err)
+			}
+			if tc.dropColumn {
+				if _, err := legacy.ExecContext(ctx, "ALTER TABLE local_credentials DROP COLUMN legacy_removed"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := legacy.Close(); err != nil {
+				t.Fatal(err)
+			}
+			upgraded, err := database.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer upgraded.Close()
+			var preserved bool
+			var removed int
+			err = upgraded.QueryRowContext(ctx, `SELECT envelope=zeroblob(29), legacy_removed
+				FROM local_credentials WHERE ref='fixture'`).Scan(&preserved, &removed)
+			if err != nil || !preserved || removed != tc.removed {
+				t.Fatalf("after upgrade: envelope preserved=%t cleanup flag=%d error=%v", preserved, removed, err)
+			}
+		})
 	}
 }
 
