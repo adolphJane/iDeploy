@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private struct ServerFormRequest: Identifiable {
+struct ServerFormRequest: Identifiable {
     let id = UUID()
     let server: J?
 }
@@ -475,6 +475,7 @@ struct ServerFormView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let server: J?
+    private let installsAgentOnCreate: Bool
     @State private var name: String
     @State private var host: String
     @State private var port: String
@@ -483,9 +484,12 @@ struct ServerFormView: View {
     @State private var password = ""
     @State private var keyPath: String
     @State private var passphrase = ""
+    @State private var saving = false
+    @State private var saveError = ""
 
-    init(server: J?) {
+    init(server: J?, installsAgentOnCreate: Bool = true) {
         self.server = server
+        self.installsAgentOnCreate = installsAgentOnCreate
         _name = State(initialValue: server?["name"].string ?? "")
         _host = State(initialValue: server?["host"].string ?? "")
         _port = State(initialValue: server?["port"].string ?? "22")
@@ -602,6 +606,10 @@ struct ServerFormView: View {
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .deployCard(fill: DeployStyle.overviewPanel)
+                    if !saveError.isEmpty {
+                        Text(saveError).font(.system(size: 11)).foregroundStyle(AppColors.warning)
+                            .textSelection(.enabled)
+                    }
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 16)
@@ -617,27 +625,38 @@ struct ServerFormView: View {
                 Button("取消") { dismiss() }
                     .buttonStyle(DeploySecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
+                    .disabled(saving)
                 Button("保存") {
+                    saving = true
+                    saveError = ""
                     Task {
+                        defer { saving = false }
                         let input: [String: Any] = [
                             "name": name, "host": host, "port": Int(port) ?? 22,
                             "sshUser": user, "authMethod": method,
                             "password": password, "privateKeyPath": keyPath,
                             "privateKeyPassphrase": passphrase
                         ]
-                        let result = await model.perform(server == nil ? "CreateServer" : "UpdateServer",
-                                                         server == nil ? [input] : [server!.id, input])
-                        if let result {
-                            if server == nil {
+                        do {
+                            let result: J
+                            if let server {
+                                result = try await NativeBridge.call("UpdateServer", [server.id, input])
+                            } else {
+                                result = try await NativeBridge.call("CreateServer", [input])
+                            }
+                            await model.refresh()
+                            if server == nil && installsAgentOnCreate {
                                 _ = await model.perform("InstallServerAgent", [result.id], refreshAfter: false)
                             }
                             dismiss()
+                        } catch {
+                            saveError = error.localizedDescription
                         }
                     }
                 }
                 .buttonStyle(DeployPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                           host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                           user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

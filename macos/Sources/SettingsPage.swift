@@ -65,9 +65,12 @@ struct SettingsPage: View {
     @State private var sharedBusy = false
     @State private var workspaceStatus = J(nil)
     @State private var migrationPreview = J(nil)
-    @State private var pairingCode = ""
+    @State private var pairingCode = J(nil)
+    @State private var pairingServerForm: ServerFormRequest?
+    @State private var pairingHostKey = J(nil)
     @State private var joinCode = ""
     @State private var deviceName = Host.current().localizedName ?? "Mac"
+    @State private var joinError = ""
     @State private var sharedConflicts: [J] = []
     @State private var copiedConflictID = ""
     @State private var workspaceAction = ""
@@ -455,9 +458,12 @@ struct SettingsPage: View {
                         Button(workspaceAction == "pair" ? "生成中…" : "生成设备配对码") { createPairingCode() }
                             .buttonStyle(SharedWorkspaceButtonStyle()).disabled(!workspaceAction.isEmpty || !workspaceStatus["unlocked"].bool)
                     }
-                    if !pairingCode.isEmpty {
-                        Text("10 分钟内在新设备输入配对码：\(pairingCode)")
-                            .font(.system(size: 11)).textSelection(.enabled)
+                    if !pairingCode["code"].string.isEmpty {
+                        let server = model.servers.first { $0.id == workspaceStatus["serverId"].string }
+                        SharedPairingCodePanel(code: pairingCode["code"].string,
+                                               expiresAt: pairingCode["expiresAt"].string,
+                                               endpoint: server.map(pairingEndpoint))
+                            .id(pairingCode["expiresAt"].string)
                     }
                     HStack {
                         Text("已接入设备").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
@@ -528,12 +534,7 @@ struct SettingsPage: View {
                         }
                     }
                     divider
-                    Text("从其他设备加入").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
-                    TextField("一次性配对码", text: $joinCode).textFieldStyle(.roundedBorder)
-                    TextField("此设备名称", text: $deviceName).textFieldStyle(.roundedBorder)
-                    Button("加入共享工作区") { joinWorkspace() }
-                        .buttonStyle(SharedWorkspaceButtonStyle())
-                        .disabled(!workspaceAction.isEmpty || sharedServerID.isEmpty || joinCode.isEmpty)
+                    joinWorkspaceForm
                 }
             }
         }
@@ -544,6 +545,104 @@ struct SettingsPage: View {
             if sharedSchemas.isEmpty && !sharedDatabaseID.isEmpty { loadSharedSchemas() }
             if !sharedServerID.isEmpty { inspectSharedServer() }
             loadWorkspaceStatus()
+        }
+        .sheet(item: $pairingServerForm) { request in
+            ServerFormView(server: request.server, installsAgentOnCreate: false)
+                .environmentObject(model)
+        }
+    }
+
+    private var pairingServer: J? { model.servers.count == 1 ? model.servers.first : nil }
+    private var normalizedJoinCode: String { joinCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    private var normalizedDeviceName: String { deviceName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var joinValidationMessage: String? {
+        let mode = workspaceStatus["mode"].string
+        if mode.isEmpty { return "请先读取工作区状态。" }
+        if mode != "local" { return "请先完成上方的共享工作区迁移。" }
+        if model.servers.isEmpty { return "请先添加运行 iDeploy 服务的 SSH 服务器。" }
+        if pairingServer == nil { return "加入前，本机须仅保留用于建立 SSH 隧道的服务器连接。" }
+        if pairingHostKey["status"].string == "unknown" { return "请先核对并信任上方的 SSH 主机指纹。" }
+        if pairingHostKey["status"].string == "changed" { return pairingHostKey["detail"].string }
+        if normalizedJoinCode.isEmpty { return "请粘贴已加入设备生成的一次性配对码。" }
+        if normalizedJoinCode.count != 48 || !normalizedJoinCode.allSatisfy("0123456789abcdef".contains) {
+            return "请输入完整的 48 位配对码。"
+        }
+        if normalizedDeviceName.isEmpty { return "请输入此设备的名称。" }
+        if normalizedDeviceName.utf8.count > 80 { return "设备名称过长，请缩短后重试。" }
+        return nil
+    }
+
+    private var joinWorkspaceForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("从其他设备加入").font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
+            if let server = pairingServer {
+                Text("SSH 服务器：\(server["name"].string) · \(pairingEndpoint(server))")
+                    .font(.system(size: 11)).foregroundStyle(DeployStyle.ink).textSelection(.enabled)
+                Text("请使用与已加入设备相同的主机地址、SSH 端口和登录用户。首次连接时请核对主机指纹。")
+                    .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
+                HStack(spacing: 8) {
+                    Button("编辑 SSH 连接") { pairingServerForm = ServerFormRequest(server: server) }
+                    Button("读取 SSH 主机指纹") { checkPairingHostKey(server) }
+                }
+                .buttonStyle(SharedWorkspaceButtonStyle())
+                .disabled(!workspaceAction.isEmpty)
+                if !pairingHostKey.isNull {
+                    Text(pairingHostKey["fingerprint"].string)
+                        .font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                    Text(pairingHostKey["detail"].string)
+                        .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
+                    if pairingHostKey["status"].string == "unknown" {
+                        Text("请与服务器管理员提供的指纹核对。")
+                            .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
+                        Button("确认并信任") { checkPairingHostKey(server, fingerprint: pairingHostKey["fingerprint"].string) }
+                            .buttonStyle(SharedWorkspaceButtonStyle()).disabled(!workspaceAction.isEmpty)
+                    }
+                }
+            } else if model.servers.isEmpty && workspaceStatus["mode"].string == "local" {
+                Button("添加 SSH 服务器") { pairingServerForm = ServerFormRequest(server: nil) }
+                    .buttonStyle(SharedWorkspaceButtonStyle()).disabled(!workspaceAction.isEmpty)
+            }
+            TextField("一次性配对码", text: $joinCode)
+                .font(.system(.body, design: .monospaced)).textFieldStyle(.roundedBorder)
+                .onSubmit { joinWorkspace() }
+            TextField("此设备名称", text: $deviceName).textFieldStyle(.roundedBorder)
+                .onSubmit { joinWorkspace() }
+            if let message = joinValidationMessage {
+                Text(message).font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
+            }
+            if !joinError.isEmpty {
+                Text(joinError).font(.system(size: 11)).foregroundStyle(AppColors.warning).textSelection(.enabled)
+            }
+            Button(workspaceAction == "join" ? "正在加入…" : "加入共享工作区") { joinWorkspace() }
+                .buttonStyle(SharedWorkspaceButtonStyle(primary: true))
+                .disabled(!workspaceAction.isEmpty || joinValidationMessage != nil)
+        }
+        .onChange(of: pairingServer.map(pairingEndpoint)) { _ in
+            pairingHostKey = J(nil)
+            joinError = ""
+        }
+    }
+
+    private func pairingEndpoint(_ server: J) -> String {
+        "\(server["sshUser"].string)@\(server["host"].string):\(server["port"].string)"
+    }
+
+    private func checkPairingHostKey(_ server: J, fingerprint: String? = nil) {
+        guard workspaceAction.isEmpty else { return }
+        workspaceAction = "hostKey"
+        joinError = ""
+        Task {
+            defer { workspaceAction = "" }
+            do {
+                let result: J
+                if let fingerprint {
+                    result = try await NativeBridge.call("TrustServerHostKey", [server.id, fingerprint], timeoutSeconds: 15)
+                } else {
+                    result = try await NativeBridge.call("InspectServerHostKey", [server.id], timeoutSeconds: 15)
+                }
+                if pairingServer.map(pairingEndpoint) == pairingEndpoint(server) { pairingHostKey = result }
+            } catch { joinError = error.localizedDescription }
         }
     }
 
@@ -671,23 +770,25 @@ struct SettingsPage: View {
         workspaceAction = "pair"; workspaceFeedback = "正在生成设备配对码…"; workspaceFailed = false
         Task { defer { workspaceAction = "" }
             do {
-                pairingCode = try await NativeBridge.call("NewSharedPairingCode", timeoutSeconds: 35)["code"].string
-                workspaceFeedback = "配对码已生成，10 分钟内有效"
+                pairingCode = try await NativeBridge.call("NewSharedPairingCode", timeoutSeconds: 35)
+                workspaceFeedback = ""
             } catch { workspaceFeedback = error.localizedDescription; workspaceFailed = true }
         }
     }
 
     private func joinWorkspace() {
-        guard workspaceAction.isEmpty else { return }
-        workspaceAction = "join"; workspaceFeedback = "正在通过 SSH 隧道加入共享工作区…"; workspaceFailed = false
+        guard workspaceAction.isEmpty, joinValidationMessage == nil, let server = pairingServer else { return }
+        let arguments = [server.id, normalizedJoinCode, normalizedDeviceName]
+        workspaceAction = "join"; workspaceFeedback = ""; workspaceFailed = false
+        joinError = ""
         Task { defer { workspaceAction = "" }
             do {
-                let result = try await NativeBridge.call("JoinSharedWorkspace", [sharedServerID, joinCode, deviceName], timeoutSeconds: 300)
+                let result = try await NativeBridge.call("JoinSharedWorkspace", arguments, timeoutSeconds: 300)
                 workspaceStatus = result["status"]
                 joinCode = ""
                 workspaceFeedback = "已加入共享工作区，同步 \(result["count"].int) 条配置。请选择本机 SSH 私钥和项目目录。"
                 await model.refresh()
-            } catch { workspaceFeedback = error.localizedDescription; workspaceFailed = true }
+            } catch { joinError = error.localizedDescription }
         }
     }
 
@@ -876,6 +977,56 @@ struct SettingsPage: View {
         proxyMode = proxy["mode"].string.isEmpty ? "disabled" : proxy["mode"].string
         proxyRules = proxy["rules"].array.map { "\($0["upstream"].string)=\($0["mirror"].string)" }.joined(separator: "\n")
         autoUpdate = ideploy_automatic_update_checks() != 0
+    }
+}
+
+private struct SharedPairingCodePanel: View {
+    let code: String
+    let expiresAt: String
+    let endpoint: String?
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("一次性配对码")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(DeployStyle.ink)
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(code, forType: .string)
+                } label: {
+                    Label(copied ? "已复制" : "复制配对码", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(SharedWorkspaceButtonStyle())
+                .help("复制一次性配对码")
+            }
+            Text(code)
+                .font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(DeployStyle.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if !expiresAt.isEmpty {
+                Text("请在 \(SharedSyncDateText.localDateTime(expiresAt)) 前在另一台 Mac 粘贴。")
+                    .font(.system(size: 11)).foregroundStyle(DeployStyle.muted)
+            }
+            if let endpoint {
+                Text("SSH 服务器：\(endpoint)")
+                    .font(.system(size: 11)).foregroundStyle(DeployStyle.muted).textSelection(.enabled)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .deployCard(fill: DeployStyle.overviewPanel)
+    }
+}
+
+private struct SharedPairingCodePanel_Previews: PreviewProvider {
+    static var previews: some View {
+        SharedPairingCodePanel(code: String(repeating: "01234567", count: 6),
+                               expiresAt: "2026-12-01T12:00:00Z", endpoint: "deploy@server.example:22")
+            .padding(20)
+            .frame(width: 440)
+            .background(DeployStyle.canvas)
     }
 }
 
