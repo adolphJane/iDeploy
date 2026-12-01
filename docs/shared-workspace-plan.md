@@ -58,7 +58,7 @@
 
 `GET /v1/resources/{kind}` 返回指定类型资源及删除标记，首版每类最多 1000 项。`PUT /v1/resources/{kind}/{id}` 使用 `{"expectedRevision":0,"data":{...}}` 创建，后续写入必须提交已读取的修订号；`DELETE` 使用 `{"expectedRevision":N}` 保留删除标记。允许的类型为 project、deployment、server、registry、database、domain；服务限定每类字段，拒绝常见凭据字段和过大的文档。管理员令牌可通过 `POST /v1/devices` 登记设备并一次性获取设备令牌，`GET /v1/devices` 查看设备，`DELETE /v1/devices/{id}` 撤销设备。这些 API 当前只是协议基础，尚无完整结构校验、短期配对码和跨资源引用校验，不能直接开放给外部客户端。
 
-当前实现还包括 `/v2/imports`、`/v2/changes`、`/v2/batches`、`/v2/vault`、`/v2/secrets`、`/v2/pairings` 和 `/v2/leases`。空工作区事务导入后校验数量与摘要，再切换共享模式。客户端通过已认证的 SSH 隧道获取工作区密钥，并在本机加密保存。新设备须先保存可用于 SSH 隧道的服务器连接并确认主机指纹，再输入一次性配对码。
+当前实现还包括 `/v2/imports`、`/v2/changes`、`/v2/batches`、`/v2/vault`、`/v2/secrets`、`/v2/pairings` 和 `/v2/leases`。空工作区事务导入后校验数量与摘要，再切换共享模式。客户端通过已认证的 SSH 隧道获取工作区密钥，并在本机加密保存。新设备在「设置 → iDeploy 服务」粘贴完整配对信息即可加入。配对信息包含已信任的 SSH 主机公钥、SSH 凭据和一次性邀请码。密码连接沿用已保存的 SSH 密码，一次性邀请码的有效期仅限制加入。公钥连接首次生成时授权仅能访问共享服务的 SSH 通道，服务器需要 OpenSSH 和支持 `wait -n` 的 Bash。
 
 共享服务首次启动时生成 `IDEPLOY_SERVER_VAULT_KEY_FILE` 指定的文件，随后重启和升级沿用同一个文件。Compose 将文件存放在 `workspace_vault` 卷中，桌面端安装方式将文件保存在服务器用户目录下的 `.ideploy/shared-server/vault/`。备份和恢复工作区需要同时保管数据库和密钥文件。旧库转换完成后使用支持密文格式的服务版本恢复。
 

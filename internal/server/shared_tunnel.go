@@ -17,9 +17,12 @@ import (
 // SharedHTTPClient sends each request through a verified SSH connection to the
 // shared service bound to the server's loopback interface. No local listener or
 // public shared-service port is created.
-func SharedHTTPClient(connection Connection) *http.Client {
+func SharedHTTPClient(connection Connection, access *SharedTunnelAccess) *http.Client {
 	transport := &http.Transport{DisableKeepAlives: true}
 	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		if access != nil {
+			return access.dial(ctx, connection)
+		}
 		return dialSharedTunnel(ctx, connection)
 	}
 	return &http.Client{Transport: transport, Timeout: 40 * time.Second}

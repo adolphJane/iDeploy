@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	sshPasswordService       = "com.ideploy.ssh.password"
-	sshKeyPassphraseService  = "com.ideploy.ssh.key-passphrase"
-	agentPairingService      = "com.ideploy.agent.pairing"
-	sharedServerTokenService = "com.ideploy.shared-server.token"
-	sharedVaultKeyService    = "com.ideploy.shared-server.vault-key"
+	sshPasswordService        = "com.ideploy.ssh.password"
+	sshKeyPassphraseService   = "com.ideploy.ssh.key-passphrase"
+	agentPairingService       = "com.ideploy.agent.pairing"
+	sharedServerTokenService  = "com.ideploy.shared-server.token"
+	sharedVaultKeyService     = "com.ideploy.shared-server.vault-key"
+	sharedTunnelService       = "com.ideploy.shared-server.tunnel"
+	sharedTunnelIssuerService = "com.ideploy.shared-server.tunnel-issuer"
 )
 
 var ErrCredentialUnavailable = errors.New("SSH 密码凭据不可用")
@@ -33,6 +35,12 @@ func SharedServerTokenCredentialRef(serverID string) string {
 func SharedVaultKeyCredentialRef(serverID string) string {
 	return "keychain:shared-vault-key:" + serverID
 }
+func SharedTunnelCredentialRef(serverID string) string {
+	return "keychain:shared-server-tunnel:" + serverID
+}
+func SharedTunnelIssuerCredentialRef(serverID string) string {
+	return "keychain:shared-server-tunnel-issuer:" + serverID
+}
 
 func credentialLocation(ref string) (service, account string, ok bool) {
 	for _, value := range []struct {
@@ -44,6 +52,8 @@ func credentialLocation(ref string) (service, account string, ok bool) {
 		{prefix: "keychain:agent-pairing:", service: agentPairingService},
 		{prefix: "keychain:shared-server-token:", service: sharedServerTokenService},
 		{prefix: "keychain:shared-vault-key:", service: sharedVaultKeyService},
+		{prefix: "keychain:shared-server-tunnel:", service: sharedTunnelService},
+		{prefix: "keychain:shared-server-tunnel-issuer:", service: sharedTunnelIssuerService},
 	} {
 		if strings.HasPrefix(ref, value.prefix) {
 			account = strings.TrimPrefix(ref, value.prefix)

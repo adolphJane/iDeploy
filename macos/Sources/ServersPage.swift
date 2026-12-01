@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct ServerFormRequest: Identifiable {
+private struct ServerFormRequest: Identifiable {
     let id = UUID()
     let server: J?
 }
@@ -475,7 +475,6 @@ struct ServerFormView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     let server: J?
-    private let installsAgentOnCreate: Bool
     @State private var name: String
     @State private var host: String
     @State private var port: String
@@ -487,9 +486,8 @@ struct ServerFormView: View {
     @State private var saving = false
     @State private var saveError = ""
 
-    init(server: J?, installsAgentOnCreate: Bool = true) {
+    init(server: J?) {
         self.server = server
-        self.installsAgentOnCreate = installsAgentOnCreate
         _name = State(initialValue: server?["name"].string ?? "")
         _host = State(initialValue: server?["host"].string ?? "")
         _port = State(initialValue: server?["port"].string ?? "22")
@@ -645,7 +643,7 @@ struct ServerFormView: View {
                                 result = try await NativeBridge.call("CreateServer", [input])
                             }
                             await model.refresh()
-                            if server == nil && installsAgentOnCreate {
+                            if server == nil {
                                 _ = await model.perform("InstallServerAgent", [result.id], refreshAfter: false)
                             }
                             dismiss()

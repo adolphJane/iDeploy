@@ -164,11 +164,6 @@ type SharedMigrationResult struct {
 	Digest string                `json:"digest"`
 }
 
-type SharedPairingCode struct {
-	Code      string `json:"code"`
-	ExpiresAt string `json:"expiresAt"`
-}
-
 func (s *SystemService) ListSharedDevices() ([]sharedworkspace.Device, error) {
 	ctx, cancel := s.credentialTimeout(30 * time.Second)
 	defer cancel()
@@ -200,149 +195,17 @@ func (s *SystemService) RevokeSharedDevice(id string) error {
 	return client.RevokeDevice(ctx, id)
 }
 
-func (s *SystemService) NewSharedPairingCode() (SharedPairingCode, error) {
-	ctx, cancel := s.credentialTimeout(30 * time.Second)
-	defer cancel()
-	status, err := s.GetSharedWorkspaceStatus()
-	if err != nil || status.Mode != "shared" {
-		return SharedPairingCode{}, errors.New("此设备尚未加入共享工作区")
-	}
-	client, err := s.sharedClient(ctx, status.ServerID)
-	if err != nil {
-		return SharedPairingCode{}, err
-	}
-	code, expiry, err := client.NewPairing(ctx)
-	return SharedPairingCode{Code: code, ExpiresAt: expiry}, err
-}
-
-func (s *SystemService) JoinSharedWorkspace(bootstrapServerID, pairingCode, deviceName string) (SharedMigrationResult, error) {
-	return s.joinSharedWorkspace(bootstrapServerID, pairingCode, deviceName)
-}
-
-func (s *SystemService) joinSharedWorkspace(bootstrapServerID, accessCode, deviceName string) (SharedMigrationResult, error) {
-	ctx, cancel := s.credentialTimeout(3 * time.Minute)
-	defer cancel()
-	status, err := s.GetSharedWorkspaceStatus()
-	if err != nil || status.Mode != "local" {
-		return SharedMigrationResult{}, errors.New("此设备已有共享工作区状态")
-	}
-	snapshot, err := sharedworkspace.Export(ctx, s.db)
-	if err != nil {
-		return SharedMigrationResult{}, err
-	}
-	if len(snapshot.Records) != 1 || snapshot.Records[0].Kind != "r.servers" || snapshot.Records[0].ID != bootstrapServerID {
-		return SharedMigrationResult{}, errors.New("加入共享工作区前，此设备只能保存用于建立 SSH 隧道的一条服务器连接")
-	}
-	servers, err := s.serverStore()
-	if err != nil {
-		return SharedMigrationResult{}, err
-	}
-	bootstrap, err := servers.Get(ctx, bootstrapServerID)
-	if err != nil {
-		return SharedMigrationResult{}, err
-	}
-	bootstrapClient := sharedworkspace.NewPairingClient(bootstrap)
-	var deviceID, token string
-	deviceID, token, err = bootstrapClient.RedeemPairing(ctx, accessCode, deviceName)
-	if err != nil {
-		return SharedMigrationResult{}, err
-	}
-	client, err := sharedworkspace.NewClient(bootstrap, token)
-	if err != nil {
-		return SharedMigrationResult{}, err
-	}
-	if _, err := client.Workspace(ctx); err != nil {
-		return SharedMigrationResult{}, err
-	}
-	config, err := client.GetVault(ctx)
-	if err != nil {
-		_ = client.RevokeDevice(ctx, deviceID)
-		return SharedMigrationResult{}, err
-	}
-	key, err := sharedworkspace.VaultKey(config)
-	if err != nil {
-		_ = client.RevokeDevice(ctx, deviceID)
-		return SharedMigrationResult{}, err
-	}
-	changes := []sharedworkspace.Change{}
-	cursor := int64(0)
-	for {
-		page, err := client.Changes(ctx, cursor)
-		if err != nil {
-			return SharedMigrationResult{}, err
-		}
-		changes = append(changes, page.Items...)
-		if len(changes) > 5000 {
-			return SharedMigrationResult{}, errors.New("共享工作区资源过多，当前客户端无法安全初始化")
-		}
-		cursor = page.NextCursor
-		if !page.HasMore {
-			break
-		}
-	}
-	canonicalID := ""
-	for _, change := range changes {
-		if change.Kind != "r.servers" || change.Deleted {
-			continue
-		}
-		var data struct {
-			Host    string `json:"host"`
-			Port    int    `json:"port"`
-			SSHUser string `json:"ssh_user"`
-		}
-		if json.Unmarshal(change.Data, &data) == nil && data.Host == bootstrap.Host && data.Port == bootstrap.Port && data.SSHUser == bootstrap.SSHUser {
-			canonicalID = change.ID
-			break
-		}
-	}
-	if canonicalID == "" {
-		return SharedMigrationResult{}, errors.New("共享数据中找不到与 SSH 隧道匹配的服务器")
-	}
-	if err := server.SavePassword(ctx, server.SharedServerTokenCredentialRef(canonicalID), token); err != nil {
-		return SharedMigrationResult{}, err
-	}
-	credentialRef := ""
-	if bootstrap.CredentialRef != "" {
-		secret, loadErr := server.LoadPassword(ctx, bootstrap.CredentialRef)
-		if loadErr != nil {
-			return SharedMigrationResult{}, loadErr
-		}
-		credentialRef = server.PasswordCredentialRef(canonicalID)
-		if bootstrap.AuthMethod == server.AuthMethodPrivateKey {
-			credentialRef = server.PrivateKeyPassphraseCredentialRef(canonicalID)
-		}
-		if err := server.SavePassword(ctx, credentialRef, secret); err != nil {
-			return SharedMigrationResult{}, err
-		}
-	}
-	if err := sharedworkspace.JoinChanges(ctx, s.db, changes, cursor, bootstrapServerID, canonicalID, deviceID); err != nil {
-		return SharedMigrationResult{}, err
-	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE servers SET private_key_path=?,credential_ref=? WHERE id=?`, bootstrap.PrivateKeyPath, credentialRef, canonicalID); err != nil {
-		return SharedMigrationResult{}, err
-	}
-	if err := rememberSharedVaultKey(ctx, canonicalID, key); err != nil {
-		return SharedMigrationResult{}, err
-	}
-	s.mu.Lock()
-	s.vaultKey = key
-	s.mu.Unlock()
-	joined, err := s.GetSharedWorkspaceStatus()
-	return SharedMigrationResult{Status: joined, Count: len(changes)}, err
-}
-
 func (s *SystemService) sharedClient(ctx context.Context, serverID string) (*sharedworkspace.Client, error) {
-	servers, err := s.serverStore()
+	connection, token, err := s.sharedServerAccess(ctx, serverID)
 	if err != nil {
 		return nil, err
 	}
-	connection, err := servers.Get(ctx, serverID)
-	if err != nil {
-		return nil, err
+	access, err := loadSharedTunnelAccess(ctx, serverID)
+	if err == nil {
+		return sharedworkspace.NewTunnelClient(connection, token, access), nil
 	}
-	token, err := server.LoadPassword(ctx, server.SharedServerTokenCredentialRef(serverID))
-	if err != nil {
-		return nil, errors.New("此设备没有共享服务令牌，请先部署服务或完成设备配对")
+	if !errors.Is(err, server.ErrCredentialUnavailable) {
+		return nil, err
 	}
 	return sharedworkspace.NewClient(connection, token)
 }

@@ -39,11 +39,11 @@ func NewClient(connection server.Connection, token string) (*Client, error) {
 	if token == "" {
 		return nil, errors.New("此设备尚未取得共享服务访问令牌")
 	}
-	return &Client{http: server.SharedHTTPClient(connection), token: token}, nil
+	return &Client{http: server.SharedHTTPClient(connection, nil), token: token}, nil
 }
 
-func NewPairingClient(connection server.Connection) *Client {
-	return &Client{http: server.SharedHTTPClient(connection)}
+func NewTunnelClient(connection server.Connection, token string, access server.SharedTunnelAccess) *Client {
+	return &Client{http: server.SharedHTTPClient(connection, &access), token: token}
 }
 
 func (c *Client) request(ctx context.Context, method, path string, input, output any) error {

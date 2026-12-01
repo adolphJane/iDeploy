@@ -56,15 +56,19 @@ func TestClearAllServerData(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clear server data: %v", err)
 	}
-	if cleared.Servers != 1 || cleared.Deployments != 1 || cleared.Snapshots != 1 || cleared.Jobs != 1 || len(cleared.CredentialRefs) != 4 {
+	if cleared.Servers != 1 || cleared.Deployments != 1 || cleared.Snapshots != 1 || cleared.Jobs != 1 || len(cleared.CredentialRefs) != 6 {
 		t.Fatalf("unexpected clear result: %#v", cleared)
 	}
 	refs := map[string]bool{}
 	for _, ref := range cleared.CredentialRefs {
 		refs[ref] = true
 	}
-	if !refs[server.PasswordCredentialRef("credential-1")] || !refs[server.AgentPairingCredentialRef(created.ID)] || !refs[server.SharedServerTokenCredentialRef(created.ID)] || !refs[server.SharedVaultKeyCredentialRef(created.ID)] {
-		t.Fatalf("expected SSH and Agent Keychain refs, got %#v", cleared.CredentialRefs)
+	for _, expected := range []string{server.PasswordCredentialRef("credential-1"), server.AgentPairingCredentialRef(created.ID),
+		server.SharedServerTokenCredentialRef(created.ID), server.SharedVaultKeyCredentialRef(created.ID),
+		server.SharedTunnelCredentialRef(created.ID), server.SharedTunnelIssuerCredentialRef(created.ID)} {
+		if !refs[expected] {
+			t.Fatalf("expected credential reference %s", expected)
+		}
 	}
 	for _, table := range []string{"servers", "deployment_targets", "remote_snapshots"} {
 		var count int

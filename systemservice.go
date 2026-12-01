@@ -2003,6 +2003,8 @@ func (s *SystemService) DeleteServer(id string) error {
 	_ = server.DeletePassword(ctx, server.AgentPairingCredentialRef(id))
 	_ = server.DeletePassword(ctx, server.SharedServerTokenCredentialRef(id))
 	_ = server.DeletePassword(ctx, server.SharedVaultKeyCredentialRef(id))
+	_ = server.DeletePassword(ctx, server.SharedTunnelCredentialRef(id))
+	_ = server.DeletePassword(ctx, server.SharedTunnelIssuerCredentialRef(id))
 	cleanupEnvironmentSecrets(ctx, environmentRefs)
 	return nil
 }

@@ -37,19 +37,22 @@ func ApplyChanges(ctx context.Context, db *sql.DB, changes []Change, cursor int6
 
 // JoinChanges replaces a temporary SSH profile with its canonical shared ID
 // and applies the first snapshot in the same local transaction.
-func JoinChanges(ctx context.Context, db *sql.DB, changes []Change, cursor int64, bootstrapID, serverID, deviceID string) error {
+func JoinChanges(ctx context.Context, db *sql.DB, changes []Change, cursor int64, bootstrapID, serverID, deviceID string, writeCredentials func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var privateKeyPath string
-	if err := tx.QueryRowContext(ctx, `SELECT private_key_path FROM servers WHERE id=?`, bootstrapID).Scan(&privateKeyPath); err != nil {
-		return err
-	}
-	if bootstrapID != serverID {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id=?`, bootstrapID); err != nil {
+	var privateKeyPath, credentialRef, authMethod string
+	if bootstrapID != "" {
+		if err := tx.QueryRowContext(ctx, `SELECT private_key_path,credential_ref,auth_method FROM servers WHERE id=?`, bootstrapID).
+			Scan(&privateKeyPath, &credentialRef, &authMethod); err != nil {
 			return err
+		}
+		if bootstrapID != serverID {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM servers WHERE id=?`, bootstrapID); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO shared_sync_state(id,server_id,device_id,mode,cursor) VALUES(1,?,?,'shared',0)`, serverID, deviceID); err != nil {
@@ -58,8 +61,13 @@ func JoinChanges(ctx context.Context, db *sql.DB, changes []Change, cursor int64
 	if err := applyChangesTx(ctx, tx, changes, cursor); err != nil {
 		return err
 	}
-	if privateKeyPath != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE servers SET private_key_path=? WHERE id=?`, privateKeyPath, serverID); err != nil {
+	if bootstrapID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE servers SET private_key_path=?,credential_ref=? WHERE id=? AND auth_method=?`, privateKeyPath, credentialRef, serverID, authMethod); err != nil {
+			return err
+		}
+	}
+	if writeCredentials != nil {
+		if err := writeCredentials(tx); err != nil {
 			return err
 		}
 	}

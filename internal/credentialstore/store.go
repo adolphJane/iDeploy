@@ -51,6 +51,36 @@ func Save(ctx context.Context, where Location, value string) error {
 	return store.save(ctx, where, value)
 }
 
+// PrepareWrites encrypts credentials before the caller starts a database
+// transaction, so associated records and their credentials can commit together.
+func PrepareWrites(ctx context.Context, values map[string]string) (func(*sql.Tx) error, error) {
+	store, ok := ctx.Value(contextKey{}).(*Store)
+	if !ok {
+		return nil, ErrUnavailable
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if err := store.ensureCipher(ctx, true); err != nil {
+		return nil, err
+	}
+	envelopes := make(map[string][]byte, len(values))
+	for ref, value := range values {
+		if ref == "" || value == "" {
+			return nil, ErrUnavailable
+		}
+		envelopes[ref] = store.aead.Seal([]byte{envelopeVersion}, nil, []byte(value), []byte(ref))
+	}
+	return func(tx *sql.Tx) error {
+		for ref, envelope := range envelopes {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO local_credentials(ref,envelope) VALUES(?,?)
+				ON CONFLICT(ref) DO UPDATE SET envelope=excluded.envelope`, ref, envelope); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
 func Load(ctx context.Context, where Location) (string, error) {
 	store, ok := ctx.Value(contextKey{}).(*Store)
 	if !ok || where.Ref == "" {

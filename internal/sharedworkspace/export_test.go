@@ -3,6 +3,7 @@ package sharedworkspace_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -202,7 +203,7 @@ func TestJoinPreservesBootstrapSSHPrivateKeyPath(t *testing.T) {
 	}
 	change := sharedworkspace.Change{Sequence: 1, Kind: "r.servers", ID: "canonical", Revision: 1,
 		Data: []byte(`{"id":"canonical","name":"Server","host":"example.com","port":22,"ssh_user":"root","auth_method":"private_key","created_at":"2026-01-01","updated_at":"2026-01-01"}`)}
-	if err := sharedworkspace.JoinChanges(ctx, db, []sharedworkspace.Change{change}, 1, "temporary", "canonical", "device"); err != nil {
+	if err := sharedworkspace.JoinChanges(ctx, db, []sharedworkspace.Change{change}, 1, "temporary", "canonical", "device", nil); err != nil {
 		t.Fatal(err)
 	}
 	var path string
@@ -211,6 +212,41 @@ func TestJoinPreservesBootstrapSSHPrivateKeyPath(t *testing.T) {
 	}
 	if path != "/Users/second/.ssh/id_ed25519" {
 		t.Fatalf("private key path lost: %q", path)
+	}
+}
+
+func TestJoinWithoutBootstrapCommitsCredentialsAndRecordsTogether(t *testing.T) {
+	ctx := context.Background()
+	db, err := database.Open(ctx, filepath.Join(t.TempDir(), "join.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	change := sharedworkspace.Change{Sequence: 1, Kind: "r.servers", ID: "canonical", Revision: 1,
+		Data: []byte(`{"id":"canonical","name":"Server","host":"example.com","port":22,"ssh_user":"root","auth_method":"agent","created_at":"2026-01-01"}`)}
+	changes := []sharedworkspace.Change{change}
+	write := func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO local_credentials(ref,envelope) VALUES('fixture',zeroblob(29))`)
+		return err
+	}
+	failedWrite := errors.New("fixture credential write failed")
+	err = sharedworkspace.JoinChanges(ctx, db, changes, 1, "", "canonical", "device", func(tx *sql.Tx) error {
+		if err := write(tx); err != nil {
+			return err
+		}
+		return failedWrite
+	})
+	if !errors.Is(err, failedWrite) {
+		t.Fatalf("expected the credential write error: %v", err)
+	}
+	if err := sharedworkspace.JoinChanges(ctx, db, changes, 1, "", "canonical", "device", write); err != nil {
+		t.Fatalf("join retry after rollback: %v", err)
+	}
+	var count int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM servers s JOIN shared_sync_state w ON s.id=w.server_id
+		JOIN local_credentials c ON c.ref='fixture' WHERE s.id='canonical' AND w.device_id='device'`).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("expected committed server, credentials and workspace: count=%d err=%v", count, err)
 	}
 }
 

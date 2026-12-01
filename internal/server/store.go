@@ -170,6 +170,7 @@ func (s *Store) ClearAll(ctx context.Context) (ClearAllResult, error) {
 		result.CredentialRefs = append(result.CredentialRefs, AgentPairingCredentialRef(id))
 		result.CredentialRefs = append(result.CredentialRefs, SharedServerTokenCredentialRef(id))
 		result.CredentialRefs = append(result.CredentialRefs, SharedVaultKeyCredentialRef(id))
+		result.CredentialRefs = append(result.CredentialRefs, SharedTunnelCredentialRef(id), SharedTunnelIssuerCredentialRef(id))
 	}
 	if err := rows.Close(); err != nil {
 		return ClearAllResult{}, err
